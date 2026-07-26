@@ -1,0 +1,17 @@
+{
+  "name": "sim",
+  "version": "1.0.0",
+  "description": "Mass user-journey regression harness. Runs the app's **real** `db/` code in Node (sql.js WASM SQLite instead of expo-sqlite) and pushes thousands of randomized users through complete journeys — onboarding, program generation, weeks of workouts, swaps, skips, discards, backfills, re-onboarding — with invariant checks after every step.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "sql.js": "^1.14.1",
+    "tsx": "^4.23.0"
+  }
+}
