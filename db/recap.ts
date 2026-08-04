@@ -99,7 +99,14 @@ export async function getWeeklyRecapData(): Promise<WeeklyRecapData> {
 }
 
 /** Template recap — used directly, or as the LLM fallback. */
-export function buildRecapFallback(d: WeeklyRecapData, targetDays: number | null): string {
+export function buildRecapFallback(
+  d: WeeklyRecapData,
+  targetDays: number | null,
+  /** Long-arc progress sentence — the "is this working?" answer. */
+  progressNote?: string | null,
+  /** What the coming week holds, so the recap ends looking forward. */
+  nextUp?: string | null,
+): string {
   const parts: string[] = [];
   parts.push(`Week complete: ${d.sessionsThisWeek}${targetDays ? ` of ${targetDays}` : ''} sessions, ${d.volumeThisWeek.toLocaleString()} lbs moved.`);
   if (d.volumePrevWeek > 0) {
@@ -111,6 +118,13 @@ export function buildRecapFallback(d: WeeklyRecapData, targetDays: number | null
     const top = d.improved[0];
     parts.push(`Strength moved: ${top.name} ${top.fromE1RM}→${top.toE1RM} e1RM${d.improved.length > 1 ? ` (+${d.improved.length - 1} more lift${d.improved.length > 2 ? 's' : ''})` : ''}.`);
   }
-  parts.push('Rest up — next week builds on this one.');
+  // The long arc matters more than the week. A single week of volume tells the
+  // user almost nothing; "your bench is up 15 lbs since March" is the thing that
+  // makes the whole exercise feel worth continuing.
+  if (progressNote) parts.push(progressNote);
+
+  parts.push(nextUp
+    ? `Next week: ${nextUp}`
+    : 'Rest up — next week builds on this one.');
   return parts.join(' ');
 }

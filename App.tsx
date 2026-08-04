@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { getLlmKey, setLlmKey } from './db/coachVoice';
+import { useFonts, Archivo_600SemiBold, Archivo_800ExtraBold } from '@expo-google-fonts/archivo';
+import { StatusBar } from 'expo-status-bar';
+import { useScheme } from './useTheme';
 import { initDatabase } from './db/migrations';
 import { getProfile, UserProfile } from './db/profile';
 import { resetAllUserData } from './db/reset';
@@ -12,10 +15,20 @@ import WorkoutScreen from './screens/WorkoutScreen';
 import EditWorkoutScreen from './screens/EditWorkoutScreen';
 import OnboardingScreen from './screens/OnboardingScreen';
 import ProgressScreen from './screens/ProgressScreen';
+import PrivacyScreen from './screens/PrivacyScreen';
+import SettingsScreen from './screens/SettingsScreen';
+import WelcomeScreen from './screens/WelcomeScreen';
+import LibraryScreen from './screens/LibraryScreen';
+import ExerciseDetailScreen from './screens/ExerciseDetailScreen';
+import type { UiPalette } from './theme';
+import { usePalette, useThemedStyles } from './useTheme';
 
-type Screen = 'history' | 'workout' | 'edit' | 'onboarding' | 'progress';
+type Screen = 'history' | 'workout' | 'edit' | 'onboarding' | 'progress' | 'privacy' | 'settings' | 'welcome' | 'library' | 'exercise';
 
 export default function App() {
+  const scheme = useScheme();
+  const [fontsLoaded] = useFonts({ Archivo_600SemiBold, Archivo_800ExtraBold });
+  const s = useThemedStyles(makeStyles);
   const [ready, setReady]                 = useState(false);
   const [error, setError]                 = useState<string | null>(null);
   const [screen, setScreen]               = useState<Screen>('history');
@@ -25,6 +38,10 @@ export default function App() {
   const [pendingPlan, setPendingPlan]     = useState<WorkoutPlan | null>(null);
   const [pendingDate, setPendingDate]     = useState<Date | undefined>(undefined);
   const [resumeData, setResumeData]       = useState<ResumeData | null>(null);
+  // Exercise detail is reachable from several places, so remember where to
+  // return to rather than always dumping the user on one screen.
+  const [detailId, setDetailId]           = useState<string | null>(null);
+  const [detailBack, setDetailBack]       = useState<Screen>('library');
   const [planLoading, setPlanLoading]     = useState(false);
 
   // AI voice settings (dev: direct API key — a public build must use a proxy)
@@ -43,7 +60,7 @@ export default function App() {
         await initDatabase();
         const saved = await getProfile();
         setProfile(saved);
-        if (!saved) setScreen('onboarding');
+        setScreen('welcome'); // cold launch → greeting (new user or returning)
         setReady(true);
 
         // ── Crash recovery: an unfinished session means the app died mid-workout ──
@@ -61,7 +78,9 @@ export default function App() {
                     const data = await loadSessionForResume(orphan.sessionId);
                     if (!data) { Alert.alert('Could not resume', 'That workout could not be rebuilt.'); return; }
                     setResumeData(data);
-                    setPendingPlan({ programDayId: data.programDayId ?? '', sessionName: data.sessionName, exercises: [] });
+                    // Resuming a crashed session: no cardio prescription, the
+                    // point is to finish the sets that were already logged.
+                    setPendingPlan({ programDayId: data.programDayId ?? '', sessionName: data.sessionName, exercises: [], cardio: null, cardioAlts: [] });
                     setScreen('workout');
                   },
                 },
@@ -135,54 +154,10 @@ export default function App() {
     }
   }
 
-  // ── Coach button: adjust the current plan, or wipe everything and start
-  //    from a blank intake (demo/dev reset) ─────────────────────────────────
-  function handleCoachTap() {
-    Alert.alert(
-      'Coach',
-      'What would you like to do?',
-      [
-        { text: 'Adjust my plan', onPress: () => setScreen('onboarding') },
-        {
-          text: 'AI coach voice…',
-          onPress: async () => {
-            const k = await getLlmKey();
-            setVoiceHasKey(!!k);
-            setVoiceKey('');
-            setVoiceVisible(true);
-          },
-        },
-        {
-          text: 'Start fresh…',
-          style: 'destructive',
-          onPress: () => Alert.alert(
-            'Start fresh?',
-            'This erases your profile, program, and ALL workout history. The app returns to a blank intake.',
-            [
-              { text: 'Cancel', style: 'cancel' },
-              {
-                text: 'Erase everything',
-                style: 'destructive',
-                onPress: async () => {
-                  try {
-                    await resetAllUserData();
-                    setProfile(null);
-                    setPendingPlan(null);
-                    setPendingDate(undefined);
-                    setEditSessionId(null);
-                    setHistoryKey(k => k + 1);
-                    setScreen('onboarding');
-                  } catch (e) {
-                    Alert.alert('Reset failed', String(e));
-                  }
-                },
-              },
-            ],
-          ),
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ],
-    );
+  // ── Coach button opens the settings screen ──
+  async function handleCoachTap() {
+    setVoiceHasKey(!!(await getLlmKey()));
+    setScreen('settings');
   }
 
   async function handleStartWorkout() {
@@ -225,10 +200,10 @@ export default function App() {
     );
   }
 
-  if (!ready) {
+  if (!ready || !fontsLoaded) {
     return (
       <View style={s.center}>
-        <ActivityIndicator size="large" color="#22c55e" />
+        <ActivityIndicator size="large" color="#FF7043" />
         <Text style={s.hint}>Loading…</Text>
       </View>
     );
@@ -266,8 +241,77 @@ export default function App() {
     );
   }
 
+  if (screen === 'welcome') {
+    // New user → the greeting leads into intake. Returning user → it holds for a
+    // beat (or a tap) and drops them on their history.
+    return (
+      <WelcomeScreen
+        returning={!!profile}
+        // Functional update: crash recovery can fire its "Resume workout?" alert
+        // while the greeting is still up. If the user resumed, the screen has
+        // already moved on and the auto-advance must not yank them back.
+        onStart={() => setScreen(prev => (prev === 'welcome' ? (profile ? 'history' : 'onboarding') : prev))}
+      />
+    );
+  }
+
+  if (screen === 'library' && profile) {
+    return (
+      <LibraryScreen
+        profile={profile}
+        onBack={() => setScreen('history')}
+        onOpenExercise={id => { setDetailId(id); setDetailBack('library'); setScreen('exercise'); }}
+      />
+    );
+  }
+
+  if (screen === 'exercise' && detailId) {
+    return (
+      <ExerciseDetailScreen
+        variationId={detailId}
+        units={(profile?.units as any) ?? 'lb'}
+        onBack={() => setScreen(detailBack)}
+      />
+    );
+  }
+
+  if (screen === 'settings') {
+    return (
+      <SettingsScreen
+        profile={profile}
+        hasAiKey={voiceHasKey}
+        onBack={() => setScreen('history')}
+        onEditPlan={() => setScreen('onboarding')}
+        onAiVoice={() => setVoiceVisible(true)}
+        onPrivacy={() => setScreen('privacy')}
+        onLibrary={() => setScreen('library')}
+        onExport={() => setScreen('progress')}
+        onUnitsChanged={async () => { setProfile(await getProfile()); setHistoryKey(k => k + 1); }}
+        onRestored={async () => { setProfile(await getProfile()); setHistoryKey(k => k + 1); setScreen('history'); }}
+        onReset={async () => {
+          try {
+            await resetAllUserData();
+            setProfile(null); setPendingPlan(null); setPendingDate(undefined);
+            setEditSessionId(null); setResumeData(null);
+            setHistoryKey(k => k + 1); setScreen('onboarding');
+          } catch (e) { Alert.alert('Reset failed', String(e)); }
+        }}
+      />
+    );
+  }
+
+  if (screen === 'privacy') {
+    return <PrivacyScreen hasAiKey={voiceHasKey} onBack={() => setScreen('history')} />;
+  }
+
   if (screen === 'progress') {
-    return <ProgressScreen onBack={() => setScreen('history')} />;
+    return (
+      <ProgressScreen
+        profile={profile}
+        onBack={() => setScreen('history')}
+        onOpenExercise={id => { setDetailId(id); setDetailBack('progress'); setScreen('exercise'); }}
+      />
+    );
   }
 
   if (screen === 'edit' && editSessionId) {
@@ -281,6 +325,7 @@ export default function App() {
 
   return (
     <>
+      <StatusBar style={scheme === 'light' ? 'dark' : 'light'} />
       <HistoryScreen
         key={historyKey}
         onStartWorkout={handleStartWorkout}
@@ -288,6 +333,7 @@ export default function App() {
         onSetupCoach={handleCoachTap}
         onAddWorkout={handleAddWorkout}
         onOpenProgress={() => setScreen('progress')}
+        onDeloadChanged={async () => { setProfile(await getProfile()); setHistoryKey(k => k + 1); }}
         profile={profile}
         startingWorkout={planLoading}
       />
@@ -305,7 +351,7 @@ export default function App() {
             <Text style={s.pickerSubtitle}>
               {voiceHasKey
                 ? 'AI voice is ON. The daily brief is written by Claude from your training data.'
-                : 'Paste an Anthropic API key (console.anthropic.com) and the daily brief gets written by Claude. Costs well under $1/month. Without a key, the built-in coach voice is used.'}
+                : 'Paste an Anthropic API key (console.anthropic.com) and your daily brief and coach chat get written by Claude. Your workout summary, including any notes you write, is sent to the Anthropic API to generate them, and is not used for training. Without a key, the coach runs fully offline.'}
             </Text>
             <TextInput
               style={s.voiceInput}
@@ -318,7 +364,7 @@ export default function App() {
               secureTextEntry
             />
             <TouchableOpacity
-              style={[s.pickerOption, { backgroundColor: '#22c55e', opacity: voiceKey.trim() ? 1 : 0.4 }]}
+              style={[s.pickerOption, { backgroundColor: '#FF7043', opacity: voiceKey.trim() ? 1 : 0.4 }]}
               disabled={!voiceKey.trim()}
               onPress={async () => {
                 await setLlmKey(voiceKey);
@@ -326,7 +372,7 @@ export default function App() {
                 setHistoryKey(k => k + 1); // regenerate the brief
               }}
             >
-              <Text style={[s.pickerOptionText, { color: '#000', textAlign: 'center' }]}>Save key</Text>
+              <Text style={[s.pickerOptionText, { color: '#15181A', textAlign: 'center' }]}>Save key</Text>
             </TouchableOpacity>
             {voiceHasKey && (
               <TouchableOpacity
@@ -337,7 +383,7 @@ export default function App() {
                   setHistoryKey(k => k + 1);
                 }}
               >
-                <Text style={[s.pickerOptionText, { color: '#f87171', textAlign: 'center' }]}>Turn off and remove key</Text>
+                <Text style={[s.pickerOptionText, { color: '#FF5F52', textAlign: 'center' }]}>Turn off and remove key</Text>
               </TouchableOpacity>
             )}
             <TouchableOpacity style={s.pickerCancel} onPress={() => setVoiceVisible(false)}>
@@ -380,19 +426,19 @@ export default function App() {
   );
 }
 
-const s = StyleSheet.create({
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#0d0d0d' },
-  hint:   { color: '#666', marginTop: 14, fontSize: 14 },
+const makeStyles = (C: UiPalette) => StyleSheet.create({
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: C.INPUT },
+  hint:   { color: C.DIM, marginTop: 14, fontSize: 14 },
   error:  { color: '#f55', fontSize: 13, padding: 24, textAlign: 'center' },
 
-  pickerOverlay:     { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'flex-end' },
-  pickerSheet:       { backgroundColor: '#1a1a1a', borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingHorizontal: 20, paddingTop: 24, paddingBottom: 40 },
-  pickerTitle:       { color: '#fff', fontSize: 16, fontWeight: '700', textAlign: 'center', marginBottom: 4 },
-  pickerSubtitle:    { color: '#888', fontSize: 13, textAlign: 'center', marginBottom: 20 },
-  pickerOption:      { backgroundColor: '#262626', borderRadius: 12, paddingVertical: 16, paddingHorizontal: 20, marginBottom: 10 },
-  pickerOptionText:  { color: '#fff', fontSize: 15, fontWeight: '600' },
+  pickerOverlay:     { flex: 1, backgroundColor: C.SCRIM, justifyContent: 'flex-end' },
+  pickerSheet:       { backgroundColor: C.SURF, borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingHorizontal: 20, paddingTop: 24, paddingBottom: 40 },
+  pickerTitle:       { color: C.TEXT, fontSize: 16, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', textAlign: 'center', marginBottom: 4 },
+  pickerSubtitle:    { color: C.DIM2, fontSize: 13, textAlign: 'center', marginBottom: 20 },
+  pickerOption:      { backgroundColor: C.STEPPER, borderRadius: 12, paddingVertical: 16, paddingHorizontal: 20, marginBottom: 10 },
+  pickerOptionText:  { color: C.TEXT, fontSize: 15, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
   pickerCancel:      { paddingVertical: 14, alignItems: 'center', marginTop: 4 },
-  pickerCancelText:  { color: '#888', fontSize: 14 },
+  pickerCancelText:  { color: C.DIM2, fontSize: 14 },
 
-  voiceInput: { backgroundColor: '#262626', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 14, color: '#fff', fontSize: 14, marginBottom: 12, borderWidth: 1, borderColor: '#333' },
+  voiceInput: { backgroundColor: C.STEPPER, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 14, color: C.TEXT, fontSize: 14, marginBottom: 12, borderWidth: 1, borderColor: '#333' },
 });

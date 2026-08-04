@@ -6,11 +6,16 @@ import { db } from './client';
 import { sessions } from './schema';
 import { isNotNull } from 'drizzle-orm';
 import { getNextSession } from './program';
+import { getProgressHighlight, highlightSentence } from './progressHighlight';
 
 export interface TodayPreview {
   sessionName:   string;
   exerciseCount: number;
-  estMinutes:    number;
+  estMinutes:    number;   // lifting only
+  cardioMinutes: number;   // 0 = none today
+  cardioLabel:   string | null;
+  /** "Bench is up 15 lbs in 6 weeks" — null when there's nothing honest to say. */
+  progressNote:  string | null;
   exerciseNames: string[];  // first few, for the teaser line
   coachNote:     string;    // the coach ALWAYS has a plan for the day
   // Facts for the optional LLM voice (db/coachVoice.ts) — engine decisions only
@@ -82,6 +87,13 @@ export async function getTodayPreview(
     sessionName:   plan.sessionName,
     exerciseCount: plan.exercises.length,
     estMinutes:    Math.round(estSec / 60 / 5) * 5,
+    cardioMinutes: plan.cardio?.minutes ?? 0,
+    cardioLabel:   plan.cardio?.label ?? null,
+    // Scoped to lifts in TODAY's session — a gain on an exercise you're about
+    // to do lands; a gain on something you trained last week is noise.
+    progressNote:  highlightSentence(
+      await getProgressHighlight(plan.exercises.map(e => e.variationId)),
+    ),
     exerciseNames: plan.exercises.slice(0, 3).map(ex => ex.name),
     coachNote,
     exerciseFacts: plan.exercises.map(ex => ({

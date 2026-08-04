@@ -1,14 +1,18 @@
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import type { UiPalette } from '../../theme';
+import { usePalette, useThemedStyles } from '../../useTheme';
 
 interface Props {
   secondsLeft: number;
   totalSeconds: number;
   onSkip: () => void;
   onAddThirty: () => void;
+  onSubFifteen?: () => void;
 }
 
-export function RestTimerBar({ secondsLeft, totalSeconds, onSkip, onAddThirty }: Props) {
+export function RestTimerBar({ secondsLeft, totalSeconds, onSkip, onAddThirty, onSubFifteen }: Props) {
+  const s = useThemedStyles(makeStyles);
   const progress = secondsLeft / totalSeconds;
   const isAlmostDone = secondsLeft <= 10;
 
@@ -33,6 +37,11 @@ export function RestTimerBar({ secondsLeft, totalSeconds, onSkip, onAddThirty }:
         </Text>
 
         <View style={s.buttons}>
+          {onSubFifteen && (
+            <TouchableOpacity style={s.addBtn} onPress={onSubFifteen}>
+              <Text style={s.addBtnText}>−15s</Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity style={s.addBtn} onPress={onAddThirty}>
             <Text style={s.addBtnText}>+30s</Text>
           </TouchableOpacity>
@@ -47,16 +56,8 @@ export function RestTimerBar({ secondsLeft, totalSeconds, onSkip, onAddThirty }:
 
 // Rest bar wears the brand accent — it was the only blue surface in a green
 // app (single-accent rule). Red stays for the urgent final seconds (semantic).
-const C = {
-  BG:     '#0f1d14',
-  BORDER: '#1d3a28',
-  BLUE:   '#22c55e',
-  RED:    '#ef4444',
-  TEXT:   '#ffffff',
-  DIM:    '#6b7280',
-} as const;
 
-const s = StyleSheet.create({
+const makeStyles = (C: UiPalette) => StyleSheet.create({
   container: {
     backgroundColor: C.BG,
     borderTopWidth: 1,
@@ -69,7 +70,7 @@ const s = StyleSheet.create({
   },
   fill: {
     height: 3,
-    backgroundColor: C.BLUE,
+    backgroundColor: C.GREEN,
     borderRadius: 2,
   },
   fillUrgent: {
@@ -88,7 +89,7 @@ const s = StyleSheet.create({
   label: {
     color: C.DIM,
     fontSize: 11,
-    fontWeight: '700',
+    fontWeight: '700', fontFamily: 'Archivo_800ExtraBold',
     letterSpacing: 1.5,
   },
   labelSub: {
@@ -112,7 +113,7 @@ const s = StyleSheet.create({
   buttons: {
     flexDirection: 'row',
     gap: 8,
-    width: 110,
+    width: 168,
     justifyContent: 'flex-end',
   },
   addBtn: {
@@ -123,19 +124,19 @@ const s = StyleSheet.create({
     borderColor: C.BORDER,
   },
   addBtnText: {
-    color: C.BLUE,
+    color: C.GREEN,
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '700', fontFamily: 'Archivo_800ExtraBold',
   },
   skipBtn: {
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 6,
-    backgroundColor: '#1d3a28',
+    backgroundColor: C.GREEN_BD,
   },
   skipBtnText: {
     color: C.TEXT,
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '600', fontFamily: 'Archivo_600SemiBold',
   },
 });

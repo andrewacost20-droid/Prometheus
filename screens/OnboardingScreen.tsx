@@ -1,11 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet, SafeAreaView,
   ScrollView, ActivityIndicator, Alert, TextInput,
 } from 'react-native';
 import { saveProfile, saveActiveProgramId, UserProfile } from '../db/profile';
+import { findEquipmentGaps, gapWarning } from '../db/gaps';
+import { allVariationsForGapCheck } from '../db/program';
 import { generateProgramForProfile } from '../db/program';
 import { EQUIPMENT_CATALOG, PRESET_ITEMS, EquipCategory } from '../db/equipmentCatalog';
+import { requestPermission, setNotificationsEnabled, scheduleTrainingReminders } from '../notifications';
+import type { UiPalette } from '../theme';
+import { usePalette, useThemedStyles } from '../useTheme';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -94,6 +99,18 @@ const STEPS: Step[] = [
       { label: '75+ minutes', value: '75', sublabel: 'No compromises — everything programmed' },
     ],
   },
+  {
+    field: 'cardioPlacement',
+    headline: 'Want cardio in\nyour program?',
+    subheadline: 'I\'ll pick what and how long — you can change it in Settings.',
+    options: [
+      { label: 'Yes — added on top',   value: 'finisher',        sublabel: 'Cardio after your lifts, on top of the time you gave me' },
+      { label: 'Yes — inside my time', value: 'finisher_within', sublabel: 'Cardio comes out of your session budget — fewer lifts, same total. If your sessions are too short to fit both, I\'ll move it to your off days' },
+      { label: 'Yes — separate days',  value: 'separate',        sublabel: 'On its own, away from lifting days' },
+      { label: 'Yes — you decide',     value: 'both',            sublabel: 'I\'ll place it based on the day and your goal' },
+      { label: 'No cardio',            value: 'none',            sublabel: 'Lifting only' },
+    ],
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -113,6 +130,9 @@ const EQUIP_SECTIONS: Array<{ key: EquipCategory; title: string }> = [
   { key: 'free_weights', title: 'Free Weights' },
   { key: 'machines',     title: 'Machines' },
   { key: 'other',        title: 'Other' },
+  // Cardio machines gate which modalities the coach can prescribe. 'Outdoor
+  // space' is here too, because walking and running need nothing else.
+  { key: 'cardio',       title: 'Cardio' },
 ];
 
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -154,15 +174,17 @@ function formatTrainingDays(trainingDays: string): string {
 // OnboardingScreen
 // ---------------------------------------------------------------------------
 
-// stepIdx: 0–5 = questions, 6 = equipment grid, 7 = injuries, 8 = about you,
-// 9 = baselines, 10 = day picker, 11 = summary
-const EQUIP_IDX      = 6;
-const INJURY_IDX     = 7;
-const ABOUT_IDX      = 8;
-const BASELINE_IDX   = 9;
-const DAY_PICKER_IDX = 10;
-const SUMMARY_IDX    = 11;
-const TOTAL_STEPS    = 11; // progress dot count
+// stepIdx: 0–6 = questions (6 = cardio), 7 = equipment grid, 8 = injuries,
+// 9 = about you, 10 = baselines, 11 = day picker, 12 = safety, 13 = notify, 14 = summary
+const EQUIP_IDX      = 7;
+const INJURY_IDX     = 8;
+const ABOUT_IDX      = 9;
+const BASELINE_IDX   = 10;
+const DAY_PICKER_IDX = 11;
+const SAFETY_IDX     = 12;
+const NOTIFY_IDX     = 13;
+const SUMMARY_IDX    = 14;
+const TOTAL_STEPS    = 12; // question steps shown in the dot row
 
 interface Props {
   onComplete: () => void;
@@ -170,6 +192,7 @@ interface Props {
 }
 
 export default function OnboardingScreen({ onComplete, initialProfile }: Props) {
+  const s = useThemedStyles(makeStyles);
   const [stepIdx, setStepIdx] = useState(0);
   const [saving, setSaving]   = useState(false);
 
@@ -185,6 +208,12 @@ export default function OnboardingScreen({ onComplete, initialProfile }: Props) 
       sessionMinutes: initialProfile.sessionMinutes != null ? String(initialProfile.sessionMinutes) : '',
       equipmentItems: initialProfile.equipmentItems ?? '',
       injuries:       initialProfile.injuries ?? '',
+      // Seed from the saved profile so re-running intake doesn't silently
+      // reset cardio. Enabled-but-null placement falls back to 'finisher';
+      // disabled maps to 'none' so the existing choice stays selected.
+      cardioPlacement: initialProfile.cardioEnabled
+        ? (initialProfile.cardioPlacement ?? 'finisher')
+        : (initialProfile.cardioEnabled === false ? 'none' : ''),
     };
   });
 
@@ -236,6 +265,27 @@ export default function OnboardingScreen({ onComplete, initialProfile }: Props) 
     (answers.equipmentItems ?? '').split(',').map(s => s.trim()).filter(Boolean),
   );
 
+  // Warn when the current selection makes a muscle group untrainable. Recomputed
+  // as they toggle, because that is when the gap appears.
+  const [gapNote, setGapNote] = useState<string | null>(null);
+  // What time of day training reminders fire. Previously hardcoded to 17:00,
+  // which is wrong for anyone who trains before work.
+  const [reminderHour, setReminderHour] = useState<number>(
+    initialProfile?.reminderHour ?? 17,
+  );
+  useEffect(() => {
+    if (stepIdx !== EQUIP_IDX) return;
+    (async () => {
+      try {
+        const owned = ownedItems.size > 0
+          ? ownedItems
+          : new Set(PRESET_ITEMS[answers.equipment] ?? []);
+        const vars = await allVariationsForGapCheck();
+        setGapNote(gapWarning(findEquipmentGaps(owned, vars)));
+      } catch { setGapNote(null); }   // never block intake on this
+    })();
+  }, [stepIdx, answers.equipmentItems, answers.equipment]);
+
   function toggleItem(id: string) {
     const next = new Set(ownedItems);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -272,7 +322,16 @@ export default function OnboardingScreen({ onComplete, initialProfile }: Props) 
         baselineSquat:    parseFloat(baselines.squat)    || null,
         baselineBench:    parseFloat(baselines.bench)    || null,
         baselineDeadlift: parseFloat(baselines.deadlift) || null,
-        barWeight:        initialProfile?.barWeight ?? null, // preserved across re-runs
+        barWeight:        initialProfile?.barWeight ?? null,
+        units:            initialProfile?.units ?? null,
+        lastDeloadAt:     initialProfile?.lastDeloadAt ?? null,
+        deloadWeekStart:  initialProfile?.deloadWeekStart ?? null, // preserved across re-runs
+        cardioEnabled:    (answers.cardioPlacement ?? 'none') !== 'none',
+        cardioPlacement:  answers.cardioPlacement === 'none' ? null : (answers.cardioPlacement ?? null),
+        cardioMinutes:    initialProfile?.cardioMinutes ?? null,   // null = goal default
+        cardioLiked:      initialProfile?.cardioLiked ?? '',
+        cardioDisliked:   initialProfile?.cardioDisliked ?? '',
+        reminderHour:     reminderHour,
       };
       await saveProfile(profile);
       const programId = await generateProgramForProfile(
@@ -288,12 +347,144 @@ export default function OnboardingScreen({ onComplete, initialProfile }: Props) 
     }
   }
 
+  // ── Safety + privacy acknowledgement ─────────────────────────────────────
+  if (stepIdx === SAFETY_IDX) {
+    return (
+      <SafeAreaView style={s.root}>
+        <View style={s.header}>
+          <TouchableOpacity onPress={() => setStepIdx(DAY_PICKER_IDX)} hitSlop={HIT}>
+            <Text style={s.backText}>‹ Back</Text>
+          </TouchableOpacity>
+          <View style={{ width: 50 }} />
+          <View style={{ width: 50 }} />
+        </View>
+
+        <ScrollView contentContainerStyle={s.questionContent} showsVerticalScrollIndicator={false}>
+          <View style={s.questionBlock}>
+            <Text style={s.headline}>Before we start.</Text>
+            <Text style={s.subheadline}>Two things worth knowing.</Text>
+          </View>
+
+          <View style={s.safetyCard}>
+            <Text style={s.safetyTitle}>Your data stays on this phone</Text>
+            <Text style={s.safetyBody}>
+              No account, no sign-in, no server. Your workouts are stored on this device only.
+              That also means deleting the app deletes your history, so export a backup now and
+              then from the Progress screen.
+            </Text>
+          </View>
+
+          <View style={s.safetyCard}>
+            <Text style={s.safetyTitle}>This is coaching, not medical advice</Text>
+            <Text style={s.safetyBody}>
+              Your coach programs from established training principles, but it is not a doctor and
+              cannot see your form. Talk to a healthcare professional before starting, especially
+              with an injury or a medical condition. If a movement causes sharp pain, stop it, swap
+              it, and note what happened.
+            </Text>
+          </View>
+
+          <TouchableOpacity
+            style={[s.confirmBtn, { marginTop: 24 }]}
+            onPress={() => setStepIdx(NOTIFY_IDX)}
+            activeOpacity={0.8}
+          >
+            <Text style={s.confirmBtnText}>Got it →</Text>
+          </TouchableOpacity>
+          <View style={{ height: 40 }} />
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
+
+  // ── Notifications opt-in ─────────────────────────────────────────────────
+  if (stepIdx === NOTIFY_IDX) {
+    const dayNames = (answers.trainingDays ?? '')
+      .split(',').filter(Boolean)
+      .map(d => DAY_LABELS[parseInt(d, 10)] ?? '').join(', ');
+
+    async function choose(on: boolean) {
+      if (on) {
+        const granted = await requestPermission();
+        await setNotificationsEnabled(granted);
+        if (granted) await scheduleTrainingReminders(answers.trainingDays ?? '', reminderHour);
+      } else {
+        await setNotificationsEnabled(false);
+      }
+      setStepIdx(SUMMARY_IDX);
+    }
+
+    return (
+      <SafeAreaView style={s.root}>
+        <View style={s.header}>
+          <TouchableOpacity onPress={() => setStepIdx(SAFETY_IDX)} hitSlop={HIT}>
+            <Text style={s.backText}>‹ Back</Text>
+          </TouchableOpacity>
+          <View style={{ width: 50 }} />
+          <View style={{ width: 50 }} />
+        </View>
+
+        <ScrollView contentContainerStyle={s.questionContent} showsVerticalScrollIndicator={false}>
+          <View style={s.questionBlock}>
+            <Text style={s.headline}>Want me to{'\n'}nudge you?</Text>
+            <Text style={s.subheadline}>Two kinds of notification, both optional, both off unless you say yes.</Text>
+          </View>
+
+          <View style={s.safetyCard}>
+            <Text style={s.safetyTitle}>Rest timer alerts</Text>
+            <Text style={s.safetyBody}>
+              Your phone buzzes when a rest period ends, so you can pocket it between sets instead
+              of watching a countdown.
+            </Text>
+          </View>
+
+          <View style={s.safetyCard}>
+            <Text style={s.safetyTitle}>Training day reminders</Text>
+            <Text style={s.safetyBody}>
+              {dayNames
+                ? `A quiet reminder on your training days (${dayNames}) that today's session is ready.`
+                : "A quiet reminder on your training days that today's session is ready."}
+            </Text>
+
+            {/* The hour used to be hardcoded to 17:00, which is simply wrong for
+                anyone who trains before work or late at night. */}
+            <Text style={s.reminderLabel}>WHAT TIME?</Text>
+            <View style={s.hourGrid}>
+              {[5, 6, 7, 8, 9, 11, 12, 15, 16, 17, 18, 19, 20].map(h => {
+                const label = h === 12 ? '12pm' : h < 12 ? `${h}am` : `${h - 12}pm`;
+                const on = reminderHour === h;
+                return (
+                  <TouchableOpacity
+                    key={h}
+                    style={[s.hourChip, on && s.hourChipOn]}
+                    onPress={() => setReminderHour(h)}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={[s.hourChipText, on && s.hourChipTextOn]}>{label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+
+          <TouchableOpacity style={[s.confirmBtn, { marginTop: 24 }]} onPress={() => choose(true)} activeOpacity={0.8}>
+            <Text style={s.confirmBtnText}>Turn on notifications</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={s.reviseBtn} onPress={() => choose(false)}>
+            <Text style={s.reviseBtnText}>Not now</Text>
+          </TouchableOpacity>
+          <View style={{ height: 40 }} />
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
+
   // ── Summary ───────────────────────────────────────────────────────────────
   if (stepIdx === SUMMARY_IDX) {
     return (
       <SafeAreaView style={s.root}>
         <View style={s.header}>
-          <TouchableOpacity onPress={() => setStepIdx(DAY_PICKER_IDX)} hitSlop={HIT}>
+          <TouchableOpacity onPress={() => setStepIdx(NOTIFY_IDX)} hitSlop={HIT}>
             <Text style={s.backText}>‹ Back</Text>
           </TouchableOpacity>
         </View>
@@ -386,6 +577,12 @@ export default function OnboardingScreen({ onComplete, initialProfile }: Props) 
               I pre-checked what's typical for your setup. Uncheck anything you don't have — I'll never program around missing gear.
             </Text>
           </View>
+
+          {gapNote && (
+            <View style={s.gapWarn}>
+              <Text style={s.gapWarnText}>{gapNote}</Text>
+            </View>
+          )}
 
           {EQUIP_SECTIONS.map(section => (
             <View key={section.key} style={s.equipSection}>
@@ -661,7 +858,7 @@ export default function OnboardingScreen({ onComplete, initialProfile }: Props) 
 
           <TouchableOpacity
             style={[s.confirmBtn, !countOk && s.confirmBtnDisabled, { marginTop: 32 }]}
-            onPress={() => { if (countOk) setStepIdx(SUMMARY_IDX); }}
+            onPress={() => { if (countOk) setStepIdx(SAFETY_IDX); }}
             activeOpacity={0.8}
           >
             <Text style={s.confirmBtnText}>Continue →</Text>
@@ -744,6 +941,7 @@ export default function OnboardingScreen({ onComplete, initialProfile }: Props) 
 // ---------------------------------------------------------------------------
 
 function SummaryRow({ label, value, isLast }: { label: string; value: string; isLast?: boolean }) {
+  const s = useThemedStyles(makeStyles);
   return (
     <View style={[s.summaryRow, !isLast && s.summaryRowBorder]}>
       <Text style={s.summaryLabel}>{label}</Text>
@@ -758,19 +956,8 @@ function SummaryRow({ label, value, isLast }: { label: string; value: string; is
 
 const HIT = { top: 12, bottom: 12, left: 12, right: 12 };
 
-const C = {
-  BG:       '#0d0d0d',
-  SURF:     '#161616',
-  BORDER:   '#242424',
-  TEXT:     '#ffffff',
-  DIM:      '#555',
-  DIM2:     '#888',
-  GREEN:    '#22c55e',
-  GREEN_BG: '#22c55e18',
-  GREEN_BD: '#22c55e55',
-} as const;
 
-const s = StyleSheet.create({
+const makeStyles = (C: UiPalette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: C.BG },
 
   header:    { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: 10, paddingBottom: 8 },
@@ -782,8 +969,8 @@ const s = StyleSheet.create({
 
   questionContent: { paddingHorizontal: 24, paddingTop: 16 },
   questionBlock:   { marginBottom: 36 },
-  stepCount:       { color: C.DIM2, fontSize: 12, fontWeight: '600', letterSpacing: 1, marginBottom: 14 },
-  headline:        { color: C.TEXT, fontSize: 30, fontWeight: '800', lineHeight: 38, marginBottom: 10 },
+  stepCount:       { color: C.DIM2, fontSize: 12, fontWeight: '600', fontFamily: 'Archivo_600SemiBold', letterSpacing: 1, marginBottom: 14 },
+  headline:        { color: C.TEXT, fontSize: 30, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold', lineHeight: 38, marginBottom: 10 },
   subheadline:     { color: C.DIM2, fontSize: 15, lineHeight: 22 },
 
   optionsBlock: { gap: 10 },
@@ -794,43 +981,64 @@ const s = StyleSheet.create({
   },
   optionCardSelected:     { backgroundColor: C.GREEN_BG, borderColor: C.GREEN },
   optionCardInner:        { flex: 1 },
-  optionLabel:            { color: C.TEXT, fontSize: 17, fontWeight: '700', marginBottom: 2 },
+  optionLabel:            { color: C.TEXT, fontSize: 17, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', marginBottom: 2 },
   optionLabelSelected:    { color: C.GREEN },
   optionSublabel:         { color: C.DIM2, fontSize: 13, lineHeight: 18 },
   optionSublabelSelected: { color: C.GREEN + 'aa' },
   optionCheck:            { width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: C.BORDER, alignItems: 'center', justifyContent: 'center', marginLeft: 12 },
   optionCheckSelected:    { borderColor: C.GREEN, backgroundColor: C.GREEN },
-  optionCheckMark:        { color: '#000', fontSize: 13, fontWeight: '800' },
+  optionCheckMark:        { color: C.ON_ACCENT, fontSize: 13, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
 
   // Day picker
   dayRow:             { flexDirection: 'row', justifyContent: 'space-between', marginTop: 8 },
   dayBtn:             { width: 42, height: 52, borderRadius: 12, backgroundColor: C.SURF, borderWidth: 1, borderColor: C.BORDER, alignItems: 'center', justifyContent: 'center' },
   dayBtnSelected:     { backgroundColor: C.GREEN_BG, borderColor: C.GREEN },
   dayBtnDisabled:     { opacity: 0.35 },
-  dayBtnText:         { color: C.DIM2, fontSize: 12, fontWeight: '700' },
+  dayBtnText:         { color: C.DIM2, fontSize: 12, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
   dayBtnTextSelected: { color: C.GREEN },
   dayCount:           { color: C.DIM2, fontSize: 13, textAlign: 'center', marginTop: 16 },
 
   // Summary
   summaryContent:   { paddingHorizontal: 24, paddingTop: 16, paddingBottom: 40 },
-  summaryHeadline:  { color: C.TEXT, fontSize: 30, fontWeight: '800', marginBottom: 8 },
+  summaryHeadline:  { color: C.TEXT, fontSize: 30, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold', marginBottom: 8 },
   summarySub:       { color: C.DIM2, fontSize: 15, lineHeight: 22, marginBottom: 28 },
   summaryCard:      { backgroundColor: C.SURF, borderRadius: 16, borderWidth: 1, borderColor: C.BORDER, marginBottom: 28, overflow: 'hidden' },
   summaryRow:       { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 15 },
   summaryRowBorder: { borderBottomWidth: 1, borderBottomColor: C.BORDER },
-  summaryLabel:     { color: C.DIM2, fontSize: 13, fontWeight: '600' },
-  summaryValue:     { color: C.TEXT, fontSize: 15, fontWeight: '700', textAlign: 'right', flex: 1, marginLeft: 16 },
+  summaryLabel:     { color: C.DIM2, fontSize: 13, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
+  summaryValue:     { color: C.TEXT, fontSize: 15, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', textAlign: 'right', flex: 1, marginLeft: 16 },
 
   confirmBtn:         { backgroundColor: C.GREEN, borderRadius: 14, paddingVertical: 18, alignItems: 'center' },
   confirmBtnDisabled: { opacity: 0.35 },
-  confirmBtnText:     { color: '#000', fontSize: 17, fontWeight: '800' },
+  confirmBtnText:     { color: C.ON_ACCENT, fontSize: 17, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
+
+  safetyCard:  { backgroundColor: C.SURF, borderRadius: 16, borderWidth: 1, borderColor: C.BORDER, padding: 18, marginBottom: 12 },
+  safetyTitle: { color: C.TEXT, fontSize: 16, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', marginBottom: 8 },
+  safetyBody:  { color: C.DIM2, fontSize: 14, lineHeight: 21 },
 
   reviseBtn:     { marginTop: 14, alignItems: 'center', paddingVertical: 12 },
   reviseBtnText: { color: C.DIM, fontSize: 14 },
 
   // Equipment grid
+  gapWarn: {
+    borderWidth: 1, borderColor: C.BORDER, borderRadius: 8,
+    padding: 14, marginBottom: 18,
+  },
+  gapWarnText: { color: C.DIM2, fontSize: 13, lineHeight: 19 },
+  reminderLabel: {
+    color: C.DIM, fontSize: 10, letterSpacing: 1.2, marginTop: 18, marginBottom: 9,
+    fontFamily: 'Archivo_800ExtraBold',
+  },
+  hourGrid:   { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  hourChip: {
+    paddingHorizontal: 12, height: 34, justifyContent: 'center',
+    borderRadius: 999, borderWidth: 1, borderColor: C.BORDER,
+  },
+  hourChipOn:      { borderColor: C.GREEN, backgroundColor: C.GREEN_BG },
+  hourChipText:    { color: C.DIM2, fontSize: 13, fontFamily: 'Archivo_600SemiBold' },
+  hourChipTextOn:  { color: C.GREEN },
   equipSection:      { marginBottom: 22 },
-  equipSectionTitle: { color: C.DIM2, fontSize: 12, fontWeight: '700', letterSpacing: 1.2, textTransform: 'uppercase', marginBottom: 10 },
+  equipSectionTitle: { color: C.DIM2, fontSize: 12, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 1.2, textTransform: 'uppercase', marginBottom: 10 },
   equipGrid:         { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   equipCard: {
     flexDirection: 'row', alignItems: 'center', gap: 8,
@@ -842,23 +1050,23 @@ const s = StyleSheet.create({
   equipCardOn:   { backgroundColor: C.GREEN_BG, borderColor: C.GREEN_BD },
   equipCheck:    { width: 20, height: 20, borderRadius: 10, borderWidth: 2, borderColor: C.BORDER, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   equipCheckOn:  { borderColor: C.GREEN, backgroundColor: C.GREEN },
-  equipCheckMark:{ color: '#000', fontSize: 11, fontWeight: '800' },
-  equipLabel:    { color: C.DIM2, fontSize: 13, fontWeight: '600', flexShrink: 1 },
+  equipCheckMark:{ color: C.ON_ACCENT, fontSize: 11, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
+  equipLabel:    { color: C.DIM2, fontSize: 13, fontWeight: '600', fontFamily: 'Archivo_600SemiBold', flexShrink: 1 },
   equipLabelOn:  { color: C.TEXT },
 
   // Injury chips
   injuryGrid:        { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 14 },
   injuryChip:        { paddingVertical: 12, paddingHorizontal: 20, borderRadius: 24, backgroundColor: C.SURF, borderWidth: 1, borderColor: C.BORDER },
   injuryChipOn:      { backgroundColor: '#f59e0b18', borderColor: '#f59e0b88' },
-  injuryChipText:    { color: C.DIM2, fontSize: 14, fontWeight: '600' },
+  injuryChipText:    { color: C.DIM2, fontSize: 14, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
   injuryChipTextOn:  { color: '#f59e0b' },
   sexChipOn:         { backgroundColor: C.GREEN_BG, borderColor: C.GREEN_BD },
   sexChipTextOn:     { color: C.GREEN },
 
   // Baseline inputs
   baselineRow:       { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: C.SURF, borderRadius: 14, borderWidth: 1, borderColor: C.BORDER, paddingHorizontal: 18, paddingVertical: 8, marginBottom: 10 },
-  baselineLabel:     { color: C.TEXT, fontSize: 16, fontWeight: '600' },
+  baselineLabel:     { color: C.TEXT, fontSize: 16, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
   baselineInputWrap: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  baselineInput:     { color: C.TEXT, fontSize: 18, fontWeight: '700', minWidth: 70, textAlign: 'right', paddingVertical: 10 },
+  baselineInput:     { color: C.TEXT, fontSize: 18, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', minWidth: 70, textAlign: 'right', paddingVertical: 10 },
   baselineUnit:      { color: C.DIM2, fontSize: 13 },
 });

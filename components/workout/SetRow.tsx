@@ -2,6 +2,8 @@ import React, { useRef } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet, Platform,
 } from 'react-native';
+import type { UiPalette } from '../../theme';
+import { usePalette, useThemedStyles } from '../../useTheme';
 
 export interface SetRowProps {
   setNumber: number;
@@ -12,7 +14,8 @@ export interface SetRowProps {
   isDone: boolean;
   isActive: boolean;      // first undone set — Did It enabled
   isWarmup?: boolean;     // ramp set — shows "W", dimmer styling
-  unitLabel?: string;     // "lbs" | "lbs each" (paired dumbbells)
+  unitLabel?: string;     // "lbs" | "lbs each" | "kg" (paired dumbbells)
+  step?: number;          // weight stepper increment (5 lb / 2.5 kg)
   onWeightChange: (v: string) => void;
   onRepsChange: (v: string) => void;
   onDidIt: () => void;
@@ -23,9 +26,11 @@ export interface SetRowProps {
 export function SetRow({
   setNumber, plannedWeight, plannedReps,
   actualWeight, actualReps,
-  isDone, isActive, isWarmup, unitLabel,
+  isDone, isActive, isWarmup, unitLabel, step = 5,
   onWeightChange, onRepsChange, onDidIt, onUndo, onRemove,
 }: SetRowProps) {
+  const C = usePalette();
+  const s = useThemedStyles(makeStyles);
   const repsRef = useRef<TextInput>(null);
 
   const isUpcoming = !isDone && !isActive;
@@ -58,7 +63,7 @@ export function SetRow({
 
       {/* Weight input (with ±5 steppers on the active row) */}
       {isActive && (
-        <TouchableOpacity style={s.stepBtn} onPress={() => stepWeight(-5)} hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}>
+        <TouchableOpacity style={s.stepBtn} onPress={() => stepWeight(-step)} hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}>
           <Text style={s.stepText}>−</Text>
         </TouchableOpacity>
       )}
@@ -82,7 +87,7 @@ export function SetRow({
         </Text>
       </View>
       {isActive && (
-        <TouchableOpacity style={s.stepBtn} onPress={() => stepWeight(5)} hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}>
+        <TouchableOpacity style={s.stepBtn} onPress={() => stepWeight(step)} hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}>
           <Text style={s.stepText}>+</Text>
         </TouchableOpacity>
       )}
@@ -147,18 +152,8 @@ export function SetRow({
 }
 
 // ---- colours ----
-const C = {
-  BG:       '#0d0d0d',
-  SURFACE:  '#1a1a1a',
-  ACTIVE:   '#1c2333',
-  BORDER:   '#272727',
-  TEXT:     '#ffffff',
-  GHOST:    '#484848',
-  DIM:      '#666666',
-  GREEN:    '#22c55e',
-} as const;
 
-const s = StyleSheet.create({
+const makeStyles = (C: UiPalette) => StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -173,7 +168,7 @@ const s = StyleSheet.create({
   },
   rowActive: {
     backgroundColor: C.ACTIVE,
-    borderColor: '#2a3a5a',
+    borderColor: C.GREEN_BD,
   },
   rowDone: {
     opacity: 0.65,
@@ -186,7 +181,7 @@ const s = StyleSheet.create({
     width: 22,
     color: C.DIM,
     fontSize: 13,
-    fontWeight: '700',
+    fontWeight: '700', fontFamily: 'Archivo_800ExtraBold',
     textAlign: 'center',
   },
   setNumDone: {
@@ -196,14 +191,14 @@ const s = StyleSheet.create({
     borderStyle: 'dashed',
   },
   setNumWarmup: {
-    color: '#8a6d3b',
+    color: C.DIM2,
   },
 
   inputWrap: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#111',
+    backgroundColor: C.INPUT,
     borderRadius: 7,
     borderWidth: 1,
     borderColor: C.BORDER,
@@ -214,7 +209,7 @@ const s = StyleSheet.create({
     flex: 1,
     color: C.TEXT,
     fontSize: 16,
-    fontWeight: '600',
+    fontWeight: '600', fontFamily: 'Archivo_600SemiBold',
     padding: 0,
     ...Platform.select({ android: { paddingVertical: 0 } }),
   },
@@ -222,7 +217,7 @@ const s = StyleSheet.create({
     width: 52,
     flex: undefined,
     textAlign: 'center',
-    backgroundColor: '#111',
+    backgroundColor: C.INPUT,
     borderRadius: 7,
     borderWidth: 1,
     borderColor: C.BORDER,
@@ -239,14 +234,14 @@ const s = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 7,
-    backgroundColor: '#1f1f1f',
+    backgroundColor: C.STEPPER,
     borderWidth: 1,
     borderColor: C.BORDER,
   },
   stepText: {
-    color: '#bbb',
+    color: C.DIM2,
     fontSize: 17,
-    fontWeight: '600',
+    fontWeight: '600', fontFamily: 'Archivo_600SemiBold',
     lineHeight: 20,
   },
   inputDone: {
@@ -261,7 +256,7 @@ const s = StyleSheet.create({
   separator: {
     color: C.DIM,
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '700', fontFamily: 'Archivo_800ExtraBold',
   },
 
   didItBtn: {
@@ -279,9 +274,9 @@ const s = StyleSheet.create({
     borderColor: C.BORDER,
   },
   didItText: {
-    color: '#000',
+    color: C.ON_ACCENT,
     fontSize: 11,
-    fontWeight: '800',
+    fontWeight: '800', fontFamily: 'Archivo_800ExtraBold',
     letterSpacing: 0.5,
   },
   didItTextDim: {
@@ -301,12 +296,12 @@ const s = StyleSheet.create({
   doneCheck: {
     color: C.GREEN,
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '800', fontFamily: 'Archivo_800ExtraBold',
   },
   doneEditHint: {
     color: C.GREEN + '99',
     fontSize: 8,
-    fontWeight: '700',
+    fontWeight: '700', fontFamily: 'Archivo_800ExtraBold',
     letterSpacing: 0.5,
     marginTop: 1,
   },
@@ -323,9 +318,9 @@ const s = StyleSheet.create({
     justifyContent: 'center',
   },
   removeText: {
-    color: '#aaa',
+    color: C.DIM2,
     fontSize: 14,
     lineHeight: 16,
-    fontWeight: '700',
+    fontWeight: '700', fontFamily: 'Archivo_800ExtraBold',
   },
 });

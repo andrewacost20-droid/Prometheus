@@ -15,7 +15,7 @@ import {
   createSession, completeSession, pruneUndoneSets, discardSession,
   createExerciseInSession, saveExerciseRating, createPlannedSet, completeSet, insertExtraSet,
 } from './app/db/workout';
-import { getSuggestedSwaps, applySessionSwap, applyProgramSwap, calcSwapRepRange } from './app/db/swap';
+import { getSuggestedSwaps, applySessionSwap, applyProgramSwap, calcSwapRepRange, MAX_SWAP_SUGGESTIONS } from './app/db/swap';
 import { getSessionsInRange, getSessionDetail } from './app/db/history';
 import { itemsForProfile, fitsOwnedItems, EQUIPMENT_CATALOG } from './app/db/equipmentCatalog';
 import { variations, programs } from './app/db/schema';
@@ -53,7 +53,7 @@ function randomProfile() {
   const injuries = chance(0.25) ? ['shoulder', 'elbow', 'wrist', 'lower_back', 'hip', 'knee'].filter(() => chance(0.3)).join(',') : '';
   return {
     daysPerWeek: pick([2, 3, 3, 4, 4, 5, 6]),
-    splitType: pick(['coach_decides', 'coach_decides', 'upper_lower', 'push_pull_legs', 'full_body', 'bro_split']),
+    splitType: pick(['coach_decides', 'coach_decides', 'upper_lower', 'push_pull_legs', 'full_body']),
     goal: pick(['hypertrophy', 'hypertrophy', 'strength', 'fat_loss', 'general']),
     experience: pick(['beginner', 'intermediate', 'intermediate', 'advanced']),
     equipment, trainingDays: '1,3,5',
@@ -113,7 +113,10 @@ async function simulateUser(seed: number, weeks: number) {
       if (!plan) { fail('INV_NULL_PLAN', ctx()); return; }
       if (plan.exercises.length === 0) { bump('empty_plans'); return; }
 
-      const maxEx = maxExercisesForMinutes(profile.sessionMinutes);
+      // Must mirror the generator's arguments exactly. This was left on the old
+      // single-argument signature and produced 58 phantom failures — the app was
+      // correct and the checker was stale.
+      const maxEx = maxExercisesForMinutes(profile.sessionMinutes, profile.goal, profile.age, profile.experience);
       if (plan.exercises.length > maxEx) fail('INV_SESSION_CAP', `${plan.exercises.length}>${maxEx} ${ctx()}`);
       const ids = plan.exercises.map(e => e.variationId);
       if (new Set(ids).size !== ids.length) fail('INV_DUP_EXERCISE', `${plan.exercises.map(e => e.name)} ${ctx()}`);
@@ -149,7 +152,7 @@ async function simulateUser(seed: number, weeks: number) {
           if (ei === 0 && chance(0.1)) {
             const sugg = await getSuggestedSwaps(ex.movementId, ex.variationId, profile.equipment, profile.experience,
               profile.equipmentItems, profile.injuries, plan.exercises.map(x => x.variationId));
-            if (sugg.length > 15) fail('INV_SWAP_COUNT', `${sugg.length} ${ctx()}`);
+            if (sugg.length > MAX_SWAP_SUGGESTIONS) fail('INV_SWAP_COUNT', `${sugg.length} ${ctx()}`);
             if (sugg.some(g => g.variationId === ex.variationId)) fail('INV_SWAP_SELF', ctx());
             for (const g of sugg.slice(0, 5)) {
               const se = await varEquip(g.variationId);
@@ -259,3 +262,12 @@ for (let u = 0; u < USERS; u++) {
   catch (e) { fail('EXC_TOP', `seed=${1000 + OFFSET + u} ${e}`); }
 }
 console.log(JSON.stringify({ users: USERS, weeks: WEEKS, secs: +((__realNow() - t0) / 1000).toFixed(1), metrics, fails }, null, 1));
+
+// Exit non-zero on any invariant failure. Previously this printed a report and
+// exited 0, so a totally broken simulator still looked like a passing run.
+const failCount = Object.values(fails as Record<string, any>).reduce((n: number, f: any) => n + (f.count ?? 0), 0);
+if (failCount > 0) {
+  console.log(`\n${failCount} invariant failure(s) — see the report above.`);
+  process.exit(1);
+}
+console.log('\nPASS — no invariant failures across simulated user journeys.');

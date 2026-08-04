@@ -42,6 +42,43 @@ export interface SwapSuggestion {
 // Rep range logic
 // ---------------------------------------------------------------------------
 
+/**
+ * Rest and set count for a swapped-in exercise.
+ *
+ * Rep range was being updated on a swap but rest and sets were not — so
+ * swapping a barbell squat for a leg extension kept the squat's 150-second
+ * rest, and swapping the other way left a heavy compound resting 75 seconds.
+ * Both are wrong, and the second is the dangerous direction.
+ */
+export function calcSwapRestAndSets(
+  replacementIsCompound: boolean,
+  originalSets:          number,
+  originalIsCompound:    boolean,
+  goal:                  string,
+  age:                   number | null,
+  sessionMinutes:        number | null,
+): { restSeconds: number; sets: number } {
+  const gp = GOAL_PARAMS[goal] ?? GOAL_PARAMS['general'];
+
+  let rest = replacementIsCompound ? gp.compoundRest : gp.isolationRest;
+  if ((age ?? 0) >= 55) rest = Math.round((rest * 1.2) / 15) * 15;
+
+  // Same time-crunch compression the generator applies, so a swapped exercise
+  // doesn't silently blow the session budget.
+  const compFloor = goal === 'strength' ? 120 : 90;
+  if (sessionMinutes != null && sessionMinutes <= 30)      rest = Math.min(rest, replacementIsCompound ? compFloor : 60);
+  else if (sessionMinutes != null && sessionMinutes <= 45) rest = Math.min(rest, replacementIsCompound ? 120 : 75);
+
+  // Set count only changes when the exercise TYPE changes. Swapping one
+  // compound for another keeps whatever the slot was calibrated to.
+  let sets = originalSets;
+  if (originalIsCompound !== replacementIsCompound) {
+    sets = replacementIsCompound ? Math.max(3, originalSets) : Math.max(2, originalSets - 1);
+  }
+
+  return { restSeconds: rest, sets };
+}
+
 export function calcSwapRepRange(
   originalIsCompound:     boolean,
   replacementIsCompound:  boolean,
@@ -61,6 +98,18 @@ export function calcSwapRepRange(
 // ---------------------------------------------------------------------------
 // Get suggestions
 // ---------------------------------------------------------------------------
+
+/**
+ * How many alternatives the swap sheet offers.
+ *
+ * Exported so tests assert against the real value instead of a remembered one —
+ * the simulator carried a hardcoded 15 while this was 25, and reported 100
+ * failures a run for a disagreement that was never a bug.
+ *
+ * Worth revisiting: a coach asked "the machine's taken, what else?" names three
+ * or four options, not twenty-five. This is scroll fatigue mid-workout.
+ */
+export const MAX_SWAP_SUGGESTIONS = 25;
 
 export async function getSuggestedSwaps(
   movementId:         string,
@@ -149,7 +198,7 @@ export async function getSuggestedSwaps(
   }
 
   return [...diverse, ...overflow]
-    .slice(0, 25)
+    .slice(0, MAX_SWAP_SUGGESTIONS)
     .map(({ _score, ...rest }) => rest);
 }
 
@@ -198,6 +247,10 @@ export async function applyProgramSwap(
   newVariationId: string,
   newRepMin:      number,
   newRepMax:      number,
+  /** Rest and sets for the replacement — omitted leaves the old values, which
+   *  was the bug: a leg extension inherited a barbell squat's 150s rest. */
+  newRest?:       number,
+  newSets?:       number,
 ): Promise<void> {
   await db
     .update(programExercises)
@@ -205,6 +258,8 @@ export async function applyProgramSwap(
       variationId: newVariationId,
       repRangeMin: newRepMin,
       repRangeMax: newRepMax,
+      ...(newRest != null ? { restSeconds: newRest } : {}),
+      ...(newSets != null ? { plannedSets:  newSets } : {}),
     })
     .where(
       and(

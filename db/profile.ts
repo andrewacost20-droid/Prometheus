@@ -21,6 +21,16 @@ export interface UserProfile {
   age:             number | null; // optional — 55+ gets longer rests
   sex:             string | null; // optional: male | female | null
   bodyweight:      number | null; // optional, lbs
+  units:           string | null; // "lb" | "kg" — display units
+  lastDeloadAt:    Date | null;   // end of the most recent deload week
+  deloadWeekStart: Date | null;   // non-null = this week is a deload
+  // --- Cardio (opt-in) ---
+  cardioEnabled:   boolean;
+  cardioPlacement: string | null; // finisher | separate | both
+  cardioMinutes:   number | null; // null = use the goal default
+  cardioLiked:     string;        // comma-separated modality ids
+  cardioDisliked:  string;
+  reminderHour:    number | null;   // 0-23, null = 5pm default
 }
 
 const PROFILE_ID = 1;
@@ -56,6 +66,15 @@ export async function getProfile(): Promise<UserProfile | null> {
     age:             row.age ?? null,
     sex:             row.sex ?? null,
     bodyweight:      row.bodyweight ?? null,
+    units:           row.units ?? null,
+    lastDeloadAt:    row.lastDeloadAt ?? null,
+    deloadWeekStart: row.deloadWeekStart ?? null,
+    cardioEnabled:   row.cardioEnabled === 1,
+    cardioPlacement: row.cardioPlacement ?? null,
+    cardioMinutes:   row.cardioMinutes ?? null,
+    cardioLiked:     row.cardioLiked ?? '',
+    cardioDisliked:  row.cardioDisliked ?? '',
+    reminderHour:    row.reminderHour ?? null,
   };
 }
 
@@ -81,6 +100,15 @@ export async function saveProfile(profile: Omit<UserProfile, 'activeProgramId'>)
     age:             profile.age ?? null,
     sex:             profile.sex ?? null,
     bodyweight:      profile.bodyweight ?? null,
+    units:           profile.units ?? null,
+    lastDeloadAt:    profile.lastDeloadAt ?? null,
+    deloadWeekStart: profile.deloadWeekStart ?? null,
+    cardioEnabled:   profile.cardioEnabled ? 1 : 0,
+    cardioPlacement: profile.cardioPlacement ?? null,
+    cardioMinutes:   profile.cardioMinutes ?? null,
+    cardioLiked:     profile.cardioLiked ?? '',
+    cardioDisliked:  profile.cardioDisliked ?? '',
+    reminderHour:    profile.reminderHour ?? null,
   };
 
   if (existing.length > 0) {
@@ -106,10 +134,43 @@ export async function saveBarWeight(barWeight: number): Promise<void> {
     .where(eq(userProfile.id, PROFILE_ID));
 }
 
+/** Persist the display-unit preference (storage stays in lbs). */
+export async function saveUnits(units: 'lb' | 'kg'): Promise<void> {
+  await db
+    .update(userProfile)
+    .set({ units, updatedAt: new Date() })
+    .where(eq(userProfile.id, PROFILE_ID));
+}
+
+/** Start a deload week (or clear it when `start` is null). */
+export async function setDeloadWeek(start: Date | null): Promise<void> {
+  await db
+    .update(userProfile)
+    .set({ deloadWeekStart: start, lastDeloadAt: start ?? new Date(), updatedAt: new Date() })
+    .where(eq(userProfile.id, PROFILE_ID));
+}
+
+/** Record that the user declined a deload, so we don't nag every session. */
+export async function snoozeDeload(): Promise<void> {
+  const until = new Date();
+  until.setDate(until.getDate() + 7);
+  await db
+    .update(userProfile)
+    .set({ lastDeloadAt: new Date(until.getTime() - 21 * 86_400_000), updatedAt: new Date() })
+    .where(eq(userProfile.id, PROFILE_ID));
+}
+
 /** Write the active program id after generation. */
 export async function saveActiveProgramId(programId: string): Promise<void> {
   await db
     .update(userProfile)
     .set({ activeProgramId: programId, updatedAt: new Date() })
     .where(eq(userProfile.id, PROFILE_ID));
+}
+
+/** Change the training-reminder hour without re-running intake. */
+export async function setReminderHour(hour: number): Promise<void> {
+  await db.update(userProfile)
+    .set({ reminderHour: hour, updatedAt: new Date() })
+    .where(eq(userProfile.id, 1));
 }

@@ -219,6 +219,22 @@ export function calcProgression(
     };
   }
 
+  // ── Rule 2a: reported RIR well above target → the load is too light ──────
+  // Rating 1 ("5+ left") or 2 ("4 left") while still hitting the rep floor
+  // means they finished further from failure than prescribed. Add load rather
+  // than waiting for the rep range to top out.
+  if (
+    last.rating != null && last.rating <= 2 &&
+    worstSet >= repRangeMin && last.weight > 0
+  ) {
+    return {
+      weight:      round5(last.weight + jump),
+      targetReps:  repRangeMin,
+      lastSummary,
+      coachNote:   `+${jump} lbs — you finished with reps to spare`,
+    };
+  }
+
   // ── Rule 2b: beginner linear progression — novices add load per session ──
   if (
     opts?.experience === 'beginner' && last.weight > 0 &&

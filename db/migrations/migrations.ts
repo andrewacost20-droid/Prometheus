@@ -160,6 +160,48 @@ ALTER TABLE \`user_profile\` ADD COLUMN \`sex\` TEXT;
 ALTER TABLE \`user_profile\` ADD COLUMN \`bodyweight\` REAL;
 `;
 
+const m0007 = `
+ALTER TABLE \`user_profile\` ADD COLUMN \`units\` TEXT;
+`;
+
+const m0008 = `
+ALTER TABLE \`user_profile\` ADD COLUMN \`last_deload_at\` INTEGER;
+--> statement-breakpoint
+ALTER TABLE \`user_profile\` ADD COLUMN \`deload_week_start\` INTEGER;
+`;
+
+const m0009 = `
+ALTER TABLE \`user_profile\` ADD COLUMN \`cardio_enabled\` INTEGER;
+--> statement-breakpoint
+ALTER TABLE \`user_profile\` ADD COLUMN \`cardio_placement\` TEXT;
+--> statement-breakpoint
+ALTER TABLE \`user_profile\` ADD COLUMN \`cardio_minutes\` INTEGER;
+--> statement-breakpoint
+ALTER TABLE \`user_profile\` ADD COLUMN \`cardio_liked\` TEXT;
+--> statement-breakpoint
+ALTER TABLE \`user_profile\` ADD COLUMN \`cardio_disliked\` TEXT;
+--> statement-breakpoint
+CREATE TABLE \`cardio_logs\` (
+	\`id\` text PRIMARY KEY NOT NULL,
+	\`session_id\` text NOT NULL,
+	\`modality_id\` text NOT NULL,
+	\`label\` text NOT NULL,
+	\`prescribed_minutes\` integer NOT NULL,
+	\`actual_minutes\` integer,
+	\`note\` text,
+	\`created_at\` integer,
+	FOREIGN KEY (\`session_id\`) REFERENCES \`sessions\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+`;
+
+const m0010 = `
+ALTER TABLE \`cardio_logs\` ADD COLUMN \`source\` TEXT;
+`;
+
+const m0011 = `
+ALTER TABLE \`user_profile\` ADD COLUMN \`reminder_hour\` INTEGER;
+`;
+
 export default {
   journal: {
     version: "7",
@@ -214,6 +256,41 @@ export default {
         tag: "0006_about_you",
         breakpoints: true,
       },
+      {
+        idx: 7,
+        version: "7",
+        when: 1751300000000,
+        tag: "0007_units",
+        breakpoints: true,
+      },
+      {
+        idx: 8,
+        version: "7",
+        when: 1751500000000,
+        tag: "0008_deload",
+        breakpoints: true,
+      },
+      {
+        idx: 9,
+        version: "7",
+        when: 1751700000000,
+        tag: "0009_cardio",
+        breakpoints: true,
+      },
+      {
+        idx: 10,
+        version: "7",
+        when: 1751900000000,
+        tag: "0010_cardio_source",
+        breakpoints: true,
+      },
+      {
+        idx: 11,
+        version: "7",
+        when: 1752100000000,
+        tag: "0011_reminder_hour",
+        breakpoints: true,
+      },
     ],
   },
   migrations: {
@@ -224,5 +301,10 @@ export default {
     "m0004": m0004,
     "m0005": m0005,
     "m0006": m0006,
+    "m0007": m0007,
+    "m0008": m0008,
+    "m0009": m0009,
+    "m0010": m0010,
+    "m0011": m0011,
   },
 };

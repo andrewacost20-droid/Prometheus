@@ -10,6 +10,8 @@ import {
   addExerciseToSession, removeExerciseFromSession,
   getAllVariations, VariationOption,
 } from '../db/editWorkout';
+import type { UiPalette } from '../theme';
+import { usePalette, useThemedStyles } from '../useTheme';
 
 // ---------------------------------------------------------------------------
 // Local state shapes
@@ -36,7 +38,7 @@ interface EditExercise {
 // ---------------------------------------------------------------------------
 
 const MUSCLE_COLOR: Record<string, string> = {
-  chest:      '#ef4444',
+  chest:      '#C46A52',
   back:       '#3b82f6',
   shoulders:  '#a855f7',
   biceps:     '#f97316',
@@ -63,6 +65,8 @@ interface Props {
 }
 
 export default function EditWorkoutScreen({ sessionId, onDone }: Props) {
+  const C = usePalette();
+  const s = useThemedStyles(makeStyles);
   const [loading, setLoading]         = useState(true);
   const [sessionName, setSessionName] = useState('');
   const [exercises, setExercises]     = useState<EditExercise[]>([]);
@@ -269,6 +273,7 @@ function ExerciseEditBlock({
   onWeightChange, onRepsChange, onBlur,
   onAddSet, onRemoveSet,
 }: ExerciseEditBlockProps) {
+  const s = useThemedStyles(makeStyles);
   const color = muscleColor(ex.primaryMuscle);
 
   return (
@@ -349,6 +354,8 @@ interface ExercisePickerProps {
 }
 
 function ExercisePicker({ visible, onClose, onSelect, alreadyAdded }: ExercisePickerProps) {
+  const C = usePalette();
+  const s = useThemedStyles(makeStyles);
   const [allVariations, setAllVariations] = useState<VariationOption[]>([]);
   const [query, setQuery] = useState('');
   const [loadingLib, setLoadingLib] = useState(false);
@@ -439,19 +446,8 @@ function ExercisePicker({ visible, onClose, onSelect, alreadyAdded }: ExercisePi
 
 const HIT = { top: 10, bottom: 10, left: 10, right: 10 };
 
-const C = {
-  BG:     '#0d0d0d',
-  SURF:   '#161616',
-  SURF2:  '#1d1d1d',
-  BORDER: '#242424',
-  TEXT:   '#ffffff',
-  DIM:    '#555555',
-  DIM2:   '#888888',
-  GREEN:  '#22c55e',
-  RED:    '#ef4444',
-} as const;
 
-const s = StyleSheet.create({
+const makeStyles = (C: UiPalette) => StyleSheet.create({
   root:   { flex: 1, backgroundColor: C.BG },
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: 16, paddingTop: 8 },
@@ -460,40 +456,40 @@ const s = StyleSheet.create({
   header:      { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: C.BORDER },
   headerBtn:   { minWidth: 60 },
   headerBack:  { color: C.GREEN, fontSize: 16 },
-  headerTitle: { flex: 1, color: C.TEXT, fontSize: 15, fontWeight: '700', textAlign: 'center' },
-  headerDone:  { color: C.GREEN, fontSize: 16, fontWeight: '700', textAlign: 'right' },
+  headerTitle: { flex: 1, color: C.TEXT, fontSize: 15, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', textAlign: 'center' },
+  headerDone:  { color: C.GREEN, fontSize: 16, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', textAlign: 'right' },
 
   // Exercise card
   exCard:       { backgroundColor: C.SURF, borderRadius: 14, padding: 16, borderWidth: 1, borderColor: C.BORDER },
   exCardHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8, marginBottom: 14 },
-  exCardName:   { color: C.TEXT, fontSize: 17, fontWeight: '700', flex: 1, lineHeight: 22 },
+  exCardName:   { color: C.TEXT, fontSize: 17, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', flex: 1, lineHeight: 22 },
   muscleChip:   { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 20, flexShrink: 0 },
-  muscleChipText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.6 },
+  muscleChipText: { fontSize: 10, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 0.6 },
 
   // Column headers
   colRow:    { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
-  colHeader: { color: C.DIM, fontSize: 9, fontWeight: '700', letterSpacing: 1.2 },
+  colHeader: { color: C.DIM, fontSize: 9, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 1.2 },
 
   // Set row
   setRow:      { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 5 },
-  setNum:      { color: C.DIM, fontSize: 13, fontWeight: '700', width: 28, textAlign: 'center' },
-  setInput:    { flex: 1, backgroundColor: C.SURF2, borderRadius: 8, borderWidth: 1, borderColor: C.BORDER, color: C.TEXT, fontSize: 16, fontWeight: '600', paddingHorizontal: 10, paddingVertical: 10, textAlign: 'center', minWidth: 0 },
+  setNum:      { color: C.DIM, fontSize: 13, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', width: 28, textAlign: 'center' },
+  setInput:    { flex: 1, backgroundColor: C.SURF2, borderRadius: 8, borderWidth: 1, borderColor: C.BORDER, color: C.TEXT, fontSize: 16, fontWeight: '600', fontFamily: 'Archivo_600SemiBold', paddingHorizontal: 10, paddingVertical: 10, textAlign: 'center', minWidth: 0 },
   setX:        { color: C.DIM, fontSize: 14, width: 16, textAlign: 'center' },
   removeSetBtn:{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', backgroundColor: C.RED + '18', borderRadius: 8 },
-  removeSetIcon:{ color: C.RED, fontSize: 20, lineHeight: 22, fontWeight: '700' },
+  removeSetIcon:{ color: C.RED, fontSize: 20, lineHeight: 22, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
 
   // Add set
   addSetRow:  { marginTop: 10, paddingVertical: 11, alignItems: 'center', borderRadius: 8, borderWidth: 1, borderColor: C.BORDER, borderStyle: 'dashed' },
-  addSetText: { color: C.DIM, fontSize: 13, fontWeight: '600' },
+  addSetText: { color: C.DIM, fontSize: 13, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
 
   // Add exercise button
   addExBtn:     { marginTop: 16, paddingVertical: 16, alignItems: 'center', borderRadius: 12, borderWidth: 1, borderColor: C.GREEN + '55', borderStyle: 'dashed' },
-  addExBtnText: { color: C.GREEN, fontSize: 15, fontWeight: '700' },
+  addExBtnText: { color: C.GREEN, fontSize: 15, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
 
   // Exercise picker modal
   pickerRoot:   { flex: 1, backgroundColor: C.BG },
   pickerHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: C.BORDER },
-  pickerTitle:  { color: C.TEXT, fontSize: 18, fontWeight: '700' },
+  pickerTitle:  { color: C.TEXT, fontSize: 18, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
   pickerClose:  { color: C.DIM2, fontSize: 16 },
 
   searchRow:   { paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.BORDER },
@@ -503,8 +499,8 @@ const s = StyleSheet.create({
   pickerRowAdded:     { opacity: 0.4 },
   pickerRowName:      { color: C.TEXT, fontSize: 15, fontWeight: '500', marginBottom: 2 },
   pickerRowNameAdded: { color: C.DIM2 },
-  pickerRowMuscle:    { fontSize: 10, fontWeight: '700', letterSpacing: 0.8 },
-  pickerRowCheck:     { color: C.GREEN, fontSize: 16, fontWeight: '700', marginLeft: 8 },
+  pickerRowMuscle:    { fontSize: 10, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 0.8 },
+  pickerRowCheck:     { color: C.GREEN, fontSize: 16, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', marginLeft: 8 },
 
   pickerEmpty: { color: C.DIM, textAlign: 'center', marginTop: 40, fontSize: 14 },
 });

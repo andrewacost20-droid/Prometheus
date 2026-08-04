@@ -12,6 +12,14 @@ import { getTodayPreview, getWeekStats, TodayPreview, WeekStats } from '../db/ho
 import { getTopLiftTrends, LiftTrend } from '../db/stats';
 import { generateDailyBrief } from '../db/coachVoice';
 import type { UserProfile } from '../db/profile';
+import { unitsOf, unitLabel, fmtVolume, toDisplay } from '../units';
+import { shouldSuggestDeload, isDeloadWeek, deloadRationale } from '../db/deload';
+import { isRestDay, restDayNote } from '../db/restday';
+import { getRestDayCardio } from '../db/program';
+import type { CardioPrescription } from '../db/cardio';
+import { setDeloadWeek, snoozeDeload } from '../db/profile';
+import type { UiPalette } from '../theme';
+import { usePalette, useThemedStyles } from '../useTheme';
 
 // ---------------------------------------------------------------------------
 // Calendar helpers
@@ -88,7 +96,7 @@ const RATING_LABELS: Record<number, string> = {
 };
 
 const RATING_COLORS: Record<number, string> = {
-  1: '#22c55e', 2: '#86efac', 3: '#facc15', 4: '#f97316', 5: '#ef4444',
+  1: '#4E9A6B', 2: '#7FB48F', 3: '#E0A63A', 4: '#E08A3A', 5: '#D9534F',
 };
 
 // ---------------------------------------------------------------------------
@@ -101,15 +109,21 @@ interface Props {
   onSetupCoach:    () => void;
   onAddWorkout:    (date: Date) => void;
   onOpenProgress:  () => void;
+  onDeloadChanged?: () => void;
   profile?:        UserProfile | null;
   startingWorkout?: boolean;
 }
 
-export default function HistoryScreen({ onStartWorkout, onEditSession, onSetupCoach, onAddWorkout, onOpenProgress, profile, startingWorkout }: Props) {
+export default function HistoryScreen({ onStartWorkout, onEditSession, onSetupCoach, onAddWorkout, onOpenProgress, onDeloadChanged, profile, startingWorkout }: Props) {
+  const C = usePalette();
+  const s = useThemedStyles(makeStyles);
   const [weekSun, setWeekSun]         = useState<Date>(() => weekStart(new Date()));
   const [preview, setPreview]         = useState<TodayPreview | null>(null);
+  const [restCardio, setRestCardio]   = useState<CardioPrescription | null>(null);
   const [weekStats, setWeekStats]     = useState<WeekStats | null>(null);
   const [topLift, setTopLift]         = useState<LiftTrend | null>(null);
+  const [deloadDue, setDeloadDue]     = useState(false);
+  const [weeksTrained, setWeeksTrained] = useState(0);
 
   // ── Today card + stat chips ────────────────────────────────────────────
   useEffect(() => {
@@ -118,12 +132,18 @@ export default function HistoryScreen({ onStartWorkout, onEditSession, onSetupCo
         const [stats, lifts] = await Promise.all([getWeekStats(), getTopLiftTrends(1)]);
         setWeekStats(stats);
         setTopLift(lifts[0] ?? null);
+        // Proactive deload: suggested after a real training block, never forced
+        const trained = stats.streakWeeks;
+        setWeeksTrained(trained);
+        setDeloadDue(shouldSuggestDeload(profile, trained, null));
         if (profile?.activeProgramId) {
           const prev = await getTodayPreview(profile.activeProgramId, {
             done: stats.doneThisWeek,
             target: profile.daysPerWeek ?? null,
           });
           setPreview(prev); // template brief shows immediately
+          // 'separate days' / 'you decide' put cardio on non-lifting days
+          setRestCardio(await getRestDayCardio());
           if (prev) {
             // LLM voice (if a key is set) swaps in when it arrives
             const brief = await generateDailyBrief({
@@ -224,18 +244,101 @@ export default function HistoryScreen({ onStartWorkout, onEditSession, onSetupCo
 
       <ScrollView style={s.scroll} contentContainerStyle={s.scrollContent} showsVerticalScrollIndicator={false}>
 
-        {/* ── Today card — the coach leads ── */}
-        {preview ? (
+        {/* ── Deload suggestion ── */}
+        {deloadDue && !isDeloadWeek(profile) && (
+          <View style={s.deloadCard}>
+            <Text style={s.deloadLabel}>COACH SUGGESTS</Text>
+            <Text style={s.deloadTitle}>Take a deload week</Text>
+            <Text style={s.deloadBody}>{deloadRationale(weeksTrained)}</Text>
+            <View style={s.deloadRow}>
+              <TouchableOpacity
+                style={s.deloadYes}
+                activeOpacity={0.85}
+                onPress={async () => {
+                  const start = new Date();
+                  start.setHours(0, 0, 0, 0);
+                  start.setDate(start.getDate() - start.getDay());
+                  await setDeloadWeek(start);
+                  setDeloadDue(false);
+                  onDeloadChanged?.();
+                }}
+              >
+                <Text style={s.deloadYesText}>Start deload week</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={s.deloadNo}
+                activeOpacity={0.7}
+                onPress={async () => { await snoozeDeload(); setDeloadDue(false); }}
+              >
+                <Text style={s.deloadNoText}>Keep pushing</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
+        {isDeloadWeek(profile) && (
+          <View style={s.deloadActive}>
+            <Text style={s.deloadActiveText}>
+              Deload week — lighter loads and fewer sets. Normal programming returns next week.
+            </Text>
+          </View>
+        )}
+
+        {/* ── Rest day ─────────────────────────────────────────────────────
+            The user chose their training days at intake; presenting a session
+            on a day they said they were off contradicts their own plan. Still
+            one tap from training if they want it. */}
+        {preview && isRestDay(profile?.trainingDays) ? (
           <View style={s.todayCard}>
+            <Text style={s.todayLabel}>TODAY · REST DAY</Text>
+            <Text style={s.todayHeadline}>Recover</Text>
+            <Text style={s.todayCoach}>Coach: {restDayNote(profile?.trainingDays)}</Text>
+            {restCardio && (
+              <View style={s.restCardio}>
+                <Text style={s.restCardioTitle}>
+                  {restCardio.minutes} min {restCardio.label.toLowerCase()}
+                </Text>
+                <Text style={s.restCardioSub}>
+                  You asked for cardio on its own days — today's the day for it.
+                </Text>
+              </View>
+            )}
+            <TouchableOpacity
+              style={[s.deloadNo, { marginTop: 16 }]}
+              onPress={onStartWorkout}
+              disabled={startingWorkout}
+              activeOpacity={0.7}
+            >
+              <Text style={s.deloadNoText}>
+                {startingWorkout ? 'Loading…' : `Train anyway — ${preview.sessionName}`}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        ) : preview ? (
+          <View style={s.todayCard}>
+            {/* Deliberately just the session name. Sessions come from a ROTATION —
+                the next one in sequence, not the one pinned to today's date — so
+                that a weekday you habitually miss still gets trained. Week
+                position was tried here and removed as noise; the coach note
+                already carries "session N of M" for anyone who wants it. */}
             <Text style={s.todayLabel}>TODAY · {preview.sessionName.toUpperCase()}</Text>
             <Text style={s.todayHeadline}>
               {preview.exerciseCount} exercises · ~{preview.estMinutes} min
+              {preview.cardioMinutes > 0 ? ` +${preview.cardioMinutes} cardio` : ''}
             </Text>
             <Text style={s.todayTeaser} numberOfLines={1}>
               {preview.exerciseNames.join(', ')}{preview.exerciseCount > preview.exerciseNames.length ? ' + more' : ''}
             </Text>
             {preview.coachNote && (
               <Text style={s.todayCoach}>Coach: {preview.coachNote}</Text>
+            )}
+            {/* Answers "is this working?" without the user going to look for it.
+                Only shown when a lift in today's session has genuinely moved. */}
+            {preview.progressNote && (
+              <View style={s.progressPill}>
+                <Ionicons name="trending-up" size={13} color={C.GREEN} />
+                <Text style={s.progressPillText}>{preview.progressNote}</Text>
+              </View>
             )}
             <TouchableOpacity
               style={[s.todayStartBtn, startingWorkout && { opacity: 0.6 }]}
@@ -272,7 +375,7 @@ export default function HistoryScreen({ onStartWorkout, onEditSession, onSetupCo
               <Text style={s.statLabel}>streak</Text>
             </View>
             <View style={s.statCard}>
-              <Text style={s.statValue}>{topLift ? topLift.currentE1RM : '—'}</Text>
+              <Text style={s.statValue}>{topLift ? Math.round(toDisplay(topLift.currentE1RM, unitsOf(profile?.units))) : '—'}</Text>
               <Text style={s.statLabel} numberOfLines={1}>
                 {topLift ? `${topLift.name.split(' ').slice(0, 2).join(' ').toLowerCase()} e1RM` : 'top lift e1RM'}
               </Text>
@@ -354,7 +457,7 @@ export default function HistoryScreen({ onStartWorkout, onEditSession, onSetupCo
                 <ActivityIndicator color={C.GREEN} />
               </View>
             ) : detail ? (
-              <SessionDetailView detail={detail} onEdit={() => onEditSession(detail.id)} />
+              <SessionDetailView detail={detail} U={unitsOf(profile?.units)} onEdit={() => onEditSession(detail.id)} />
             ) : (
               <View style={s.addWorkoutCard}>
                 <Text style={s.addWorkoutDate}>
@@ -395,7 +498,8 @@ export default function HistoryScreen({ onStartWorkout, onEditSession, onSetupCo
 // Session detail sub-component
 // ---------------------------------------------------------------------------
 
-function SessionDetailView({ detail, onEdit }: { detail: SessionDetail; onEdit: () => void }) {
+function SessionDetailView({ detail, onEdit, U }: { detail: SessionDetail; onEdit: () => void; U: 'lb' | 'kg' }) {
+  const s = useThemedStyles(makeStyles);
   const dur = durationMinutes(detail.startedAt, detail.completedAt);
   const totalVolume = detail.exercises
     .flatMap(ex => ex.sets)
@@ -414,20 +518,21 @@ function SessionDetailView({ detail, onEdit }: { detail: SessionDetail; onEdit: 
         </View>
         <View style={s.detailMeta}>
           <MetaChip label={`${dur} min`} />
-          <MetaChip label={`${Math.round(totalVolume).toLocaleString()} lbs`} />
+          <MetaChip label={fmtVolume(totalVolume, U)} />
           <MetaChip label={`${detail.exercises.length} exercises`} />
         </View>
       </View>
 
       {/* Exercises */}
       {detail.exercises.map((ex, idx) => (
-        <ExerciseBlock key={ex.id} ex={ex} isLast={idx === detail.exercises.length - 1} />
+        <ExerciseBlock key={ex.id} ex={ex} U={U} isLast={idx === detail.exercises.length - 1} />
       ))}
     </>
   );
 }
 
 function MetaChip({ label }: { label: string }) {
+  const s = useThemedStyles(makeStyles);
   return (
     <View style={s.metaChip}>
       <Text style={s.metaChipText}>{label}</Text>
@@ -435,7 +540,8 @@ function MetaChip({ label }: { label: string }) {
   );
 }
 
-function ExerciseBlock({ ex, isLast }: { ex: ExerciseSummary; isLast: boolean }) {
+function ExerciseBlock({ ex, isLast, U }: { ex: ExerciseSummary; isLast: boolean; U: 'lb' | 'kg' }) {
+  const s = useThemedStyles(makeStyles);
   // Only show sets with real actual values — planned-only sets were never performed.
   const doneSets = ex.sets.filter(s => s.actualWeight != null);
 
@@ -463,7 +569,7 @@ function ExerciseBlock({ ex, isLast }: { ex: ExerciseSummary; isLast: boolean })
             return (
               <View key={set.id} style={s.setChip}>
                 <Text style={s.setChipNum}>{i + 1}</Text>
-                <Text style={s.setChipVal}>{w} × {r}</Text>
+                <Text style={s.setChipVal}>{toDisplay(w, U)} × {r}</Text>
               </View>
             );
           })
@@ -487,18 +593,8 @@ function ExerciseBlock({ ex, isLast }: { ex: ExerciseSummary; isLast: boolean })
 
 const HIT = { top: 12, bottom: 12, left: 16, right: 16 };
 
-const C = {
-  BG:     '#0d0d0d',
-  SURF:   '#161616',
-  SURF2:  '#1d1d1d',
-  BORDER: '#242424',
-  TEXT:   '#ffffff',
-  DIM:    '#555555',
-  DIM2:   '#888888',
-  GREEN:  '#22c55e',
-} as const;
 
-const s = StyleSheet.create({
+const makeStyles = (C: UiPalette) => StyleSheet.create({
   root:   { flex: 1, backgroundColor: C.BG },
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: 16, paddingTop: 8 },
@@ -506,23 +602,36 @@ const s = StyleSheet.create({
   // Header
   header:      { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: 12, paddingBottom: 12 },
   headerLeft:  { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  appName:     { color: C.TEXT, fontSize: 16, fontWeight: '800', letterSpacing: 1.5 },
+  appName:     { color: C.TEXT, fontSize: 16, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 1.5 },
   coachBtn:    { fontSize: 22 },
 
+  // Deload
+  deloadCard:   { backgroundColor: C.CAUTION_BG, borderRadius: 16, padding: 18, borderWidth: 1, borderColor: C.CAUTION + '55', marginBottom: 12 },
+  deloadLabel:  { color: C.CAUTION, fontSize: 10, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 1.4, marginBottom: 8 },
+  deloadTitle:  { color: C.TEXT, fontSize: 19, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', marginBottom: 6 },
+  deloadBody:   { color: C.DIM2, fontSize: 13.5, lineHeight: 20, marginBottom: 14 },
+  deloadRow:    { flexDirection: 'row', gap: 8 },
+  deloadYes:    { flex: 1, backgroundColor: C.CAUTION, borderRadius: 10, paddingVertical: 13, alignItems: 'center' },
+  deloadYesText:{ color: C.BG, fontSize: 14, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
+  deloadNo:     { flex: 1, borderWidth: 1, borderColor: C.BORDER, borderRadius: 10, paddingVertical: 13, alignItems: 'center' },
+  deloadNoText: { color: C.DIM2, fontSize: 14, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
+  deloadActive: { backgroundColor: C.CAUTION_BG, borderRadius: 12, padding: 14, borderWidth: 1, borderColor: C.CAUTION + '44', marginBottom: 12 },
+  deloadActiveText: { color: C.CAUTION, fontSize: 13, lineHeight: 19, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
+
   // Today card
-  todayCard:     { backgroundColor: '#12241a', borderRadius: 18, padding: 18, borderWidth: 1, borderColor: C.GREEN + '44', marginBottom: 12 },
-  todayLabel:    { color: C.GREEN, fontSize: 10, fontWeight: '800', letterSpacing: 1.4, marginBottom: 8 },
-  todayHeadline: { color: C.TEXT, fontSize: 21, fontWeight: '700', marginBottom: 4 },
+  todayCard:     { backgroundColor: C.GREEN_BG, borderRadius: 18, padding: 18, borderWidth: 1, borderColor: C.GREEN + '44', marginBottom: 12 },
+  todayLabel:    { color: C.GREEN, fontSize: 10, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 1.4, marginBottom: 8 },
+  todayHeadline: { color: C.TEXT, fontSize: 21, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', marginBottom: 4 },
   todayTeaser:   { color: C.DIM2, fontSize: 13, marginBottom: 10, lineHeight: 18 },
-  todayCoach:    { color: C.GREEN, fontSize: 12.5, fontWeight: '600', marginBottom: 14, lineHeight: 17 },
+  todayCoach:    { color: C.GREEN, fontSize: 12.5, fontWeight: '600', fontFamily: 'Archivo_600SemiBold', marginBottom: 14, lineHeight: 17 },
   todayStartBtn: { backgroundColor: C.GREEN, borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
-  todayStartText:{ color: '#000', fontSize: 16, fontWeight: '800' },
+  todayStartText:{ color: C.ON_ACCENT, fontSize: 16, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
 
   // Stat chips
   statRow:      { flexDirection: 'row', gap: 8, marginBottom: 12 },
   statCard:     { flex: 1, backgroundColor: C.SURF, borderRadius: 14, borderWidth: 1, borderColor: C.BORDER, paddingVertical: 12, paddingHorizontal: 6, alignItems: 'center' },
-  statValue:    { color: C.TEXT, fontSize: 17, fontWeight: '800' },
-  statValueDim: { color: C.DIM, fontSize: 13, fontWeight: '600' },
+  statValue:    { color: C.TEXT, fontSize: 17, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
+  statValueDim: { color: C.DIM, fontSize: 13, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
   statLabel:    { color: C.DIM2, fontSize: 10.5, marginTop: 3 },
 
   // Calendar card
@@ -531,13 +640,13 @@ const s = StyleSheet.create({
   navBtn:     { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   navArrow:   { color: C.TEXT, fontSize: 26, lineHeight: 30 },
   navArrowDim:{ color: C.DIM },
-  weekLabel:  { color: C.DIM2, fontSize: 13, fontWeight: '600' },
+  weekLabel:  { color: C.DIM2, fontSize: 13, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
   calLoading: { height: 72, alignItems: 'center', justifyContent: 'center' },
 
   // Day strip
   dayStrip: { flexDirection: 'row', justifyContent: 'space-between' },
   dayCol:   { alignItems: 'center', flex: 1, gap: 6 },
-  dayLabel: { color: C.DIM2, fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
+  dayLabel: { color: C.DIM2, fontSize: 11, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 0.5 },
   dayLabelFuture: { color: C.DIM },
 
   dayCircle:         { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
@@ -547,8 +656,8 @@ const s = StyleSheet.create({
 
   dayNum:         { color: C.DIM2, fontSize: 15, fontWeight: '500' },
   dayNumFuture:   { color: C.DIM },
-  dayNumTrained:  { color: C.GREEN, fontWeight: '700' },
-  dayNumSelected: { color: '#000', fontWeight: '800' },
+  dayNumTrained:  { color: C.GREEN, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
+  dayNumSelected: { color: C.ON_ACCENT, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
 
   trainedDot:         { width: 5, height: 5, borderRadius: 2.5, backgroundColor: C.GREEN + '80' },
   trainedDotSelected: { backgroundColor: C.GREEN },
@@ -558,29 +667,29 @@ const s = StyleSheet.create({
   detailLoading: { height: 120, alignItems: 'center', justifyContent: 'center' },
   detailHeader:  { padding: 16, borderBottomWidth: 1, borderBottomColor: C.BORDER },
   detailNameRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, marginBottom: 8 },
-  detailName:    { color: C.TEXT, fontSize: 18, fontWeight: '700', flex: 1 },
-  editBtn:       { backgroundColor: '#22c55e18', borderWidth: 1, borderColor: '#22c55e55', paddingHorizontal: 14, paddingVertical: 6, borderRadius: 16 },
-  editBtnText:   { color: '#22c55e', fontSize: 13, fontWeight: '700' },
+  detailName:    { color: C.TEXT, fontSize: 18, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', flex: 1 },
+  editBtn:       { backgroundColor: '#FF704318', borderWidth: 1, borderColor: '#FF704355', paddingHorizontal: 14, paddingVertical: 6, borderRadius: 16 },
+  editBtnText:   { color: '#FF7043', fontSize: 13, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
   detailMeta:    { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
 
   metaChip:     { backgroundColor: C.SURF2, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 20, borderWidth: 1, borderColor: C.BORDER },
-  metaChipText: { color: C.DIM2, fontSize: 12, fontWeight: '600' },
+  metaChipText: { color: C.DIM2, fontSize: 12, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
 
   // Exercise block
   exBlock:        { padding: 16 },
   exBlockBorder:  { borderBottomWidth: 1, borderBottomColor: C.BORDER },
   exBlockHeader:  { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8, marginBottom: 10 },
-  exBlockName:    { color: C.TEXT, fontSize: 15, fontWeight: '600', flex: 1 },
+  exBlockName:    { color: C.TEXT, fontSize: 15, fontWeight: '600', fontFamily: 'Archivo_600SemiBold', flex: 1 },
 
   ratingBadge:     { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 10, borderWidth: 1, flexShrink: 0 },
-  ratingBadgeText: { fontSize: 11, fontWeight: '700' },
+  ratingBadgeText: { fontSize: 11, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
 
   // Sets grid
   setsGrid:   { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4 },
   noSetsText: { color: C.DIM, fontSize: 12 },
   setChip:    { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: C.SURF2, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: C.BORDER },
-  setChipNum: { color: C.DIM, fontSize: 11, fontWeight: '700', minWidth: 12 },
-  setChipVal: { color: C.TEXT, fontSize: 13, fontWeight: '600' },
+  setChipNum: { color: C.DIM, fontSize: 11, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', minWidth: 12 },
+  setChipVal: { color: C.TEXT, fontSize: 13, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
 
   // Note
   noteRow:  { flexDirection: 'row', gap: 6, marginTop: 8, alignItems: 'flex-start' },
@@ -589,13 +698,28 @@ const s = StyleSheet.create({
 
   // Empty states
   emptyCard:  { backgroundColor: C.SURF, borderRadius: 16, padding: 24, borderWidth: 1, borderColor: C.BORDER, alignItems: 'center' },
-  emptyTitle: { color: C.TEXT, fontSize: 16, fontWeight: '700', marginBottom: 8 },
+  emptyTitle: { color: C.TEXT, fontSize: 16, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', marginBottom: 8 },
   emptyBody:  { color: C.DIM2, fontSize: 13, textAlign: 'center', lineHeight: 20 },
   emptyText:  { color: C.DIM, fontSize: 13, padding: 24, textAlign: 'center' },
 
   addWorkoutCard:    { alignItems: 'center', paddingVertical: 28, paddingHorizontal: 20 },
-  addWorkoutDate:    { color: C.TEXT, fontSize: 15, fontWeight: '700', marginBottom: 4 },
+  addWorkoutDate:    { color: C.TEXT, fontSize: 15, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', marginBottom: 4 },
   addWorkoutNone:    { color: C.DIM2, fontSize: 13, marginBottom: 20 },
   addWorkoutBtn:     { backgroundColor: C.GREEN, paddingVertical: 12, paddingHorizontal: 32, borderRadius: 10 },
-  addWorkoutBtnText: { color: '#000', fontSize: 15, fontWeight: '700' },
+  addWorkoutBtnText: { color: C.ON_ACCENT, fontSize: 15, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
+
+  progressPill: {
+    flexDirection: 'row', alignItems: 'flex-start', gap: 7,
+    marginTop: 12, paddingTop: 12,
+    borderTopWidth: 1, borderTopColor: C.BORDER,
+  },
+  progressPillText: { color: C.GREEN, fontSize: 13, lineHeight: 18, flex: 1, fontFamily: 'Archivo_600SemiBold' },
+
+  // Cardio shown on a rest day — what "separate days" means in practice
+  restCardio: {
+    marginTop: 16, paddingTop: 14,
+    borderTopWidth: 1, borderTopColor: C.BORDER,
+  },
+  restCardioTitle: { color: C.TEXT, fontSize: 17, fontFamily: 'Archivo_800ExtraBold', letterSpacing: -0.3 },
+  restCardioSub:   { color: C.DIM, fontSize: 12, lineHeight: 17, marginTop: 4 },
 });

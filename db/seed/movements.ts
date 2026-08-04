@@ -33,6 +33,9 @@ export const MOVEMENT_IDS = {
   CALF_RAISE:            "mv_calf_raise",
   BICEPS_CURL:           "mv_biceps_curl",
   TRICEPS_EXTENSION:     "mv_triceps_ext",
+  CHEST_FLY:             "mv_chest_fly",
+  SHRUG:                 "mv_shrug",
+  FOREARM:               "mv_forearm",
   LATERAL_RAISE:         "mv_lateral_raise",
   REAR_DELT:             "mv_rear_delt",
   CORE_ANTI_EXTENSION:   "mv_core_anti_ext",
@@ -201,6 +204,52 @@ export const SEED_MOVEMENTS: Movement[] = [
     isCompound: false,
     defaultBilateral: true,
     wgerCategoryId: 8,
+  },
+  {
+    // Chest was the only upper-body muscle in the app with no isolation
+    // movement: shoulders had lateral raises, rear delts had reverse flyes,
+    // arms had curls and extensions, and chest had pressing only. That capped
+    // it at one exercise per upper day and ~6 weekly sets, below the 10-set
+    // benchmark this app commits to elsewhere. Flyes, crossovers and pec deck
+    // all existed in the library but were filed under "Horizontal Push", so
+    // nothing could ever select them as accessory work.
+    id: MOVEMENT_IDS.CHEST_FLY,
+    name: "Chest Fly",
+    pattern: "isolation",
+    primaryMuscle: "chest",
+    secondaryMuscles: ["shoulders"],
+    isCompound: false,
+    defaultBilateral: true,
+    wgerCategoryId: 11,
+  },
+  {
+    // Traps had no movement of their own, so every shrug was filed as a
+    // "Horizontal Pull" — the same bucket as barbell rows. A shrug is trap
+    // isolation and nothing like a row: it could be offered as a swap for the
+    // day's rowing, and the library listed it under rows. No template requires
+    // this movement; it exists so shrugs are described honestly and can be
+    // chosen deliberately.
+    id: MOVEMENT_IDS.SHRUG,
+    name: "Shrug",
+    pattern: "isolation",
+    primaryMuscle: "traps",
+    secondaryMuscles: ["back"],
+    isCompound: false,
+    defaultBilateral: true,
+    wgerCategoryId: 12,
+  },
+  {
+    // The importer mapped forearms -> biceps curl, so 17 wrist and finger curls
+    // were counted as biceps work and could fill a biceps accessory slot. A
+    // wrist curl does essentially nothing for the biceps.
+    id: MOVEMENT_IDS.FOREARM,
+    name: "Wrist / Forearm",
+    pattern: "isolation",
+    primaryMuscle: "forearms",
+    secondaryMuscles: [],
+    isCompound: false,
+    defaultBilateral: true,
+    wgerCategoryId: 12,
   },
   {
     id: MOVEMENT_IDS.LATERAL_RAISE,

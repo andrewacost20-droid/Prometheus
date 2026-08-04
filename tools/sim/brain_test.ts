@@ -40,6 +40,12 @@ t('light_note_jumps_early', calcProgression(L(100, [8, 8, 7], 2, 'felt really li
 t('light_note_ignored_below_floor', calcProgression(L(100, [5, 5, 4], 2, 'felt light'), 6, 10, 'mv_horiz_push'),
   g => g.weight === 100, 'said light but missed the floor → not credible, hold');
 
+// RIR prescription loop
+t('rir_far_from_target_adds_load', calcProgression(L(100, [8, 8, 8], 2), 6, 10, 'mv_horiz_push'),
+  g => g.weight === 105 && /spare|reps/i.test(g.coachNote ?? ''), 'reported 4+ RIR at the floor → load was too light');
+t('rir_on_target_holds', calcProgression(L(100, [8, 8, 7], 4), 6, 10, 'mv_horiz_push'),
+  g => g.weight === 100, 'reported 1-2 RIR is on target for hypertrophy compounds');
+
 // Layoffs
 t('long_layoff_eases_10pct', calcProgression(L(200, [8, 8, 8], 3, null, 25), 6, 10, 'mv_squat', null, null, { daysSinceLast: 25 }),
   g => g.weight <= 185 && /break|back/i.test(g.coachNote ?? ''), '3+ weeks off → ease back in');

@@ -49,26 +49,36 @@ import {
   createPlannedSet, completeSet, insertExtraSet, deleteSet,
 } from '../db/workout';
 import type { WorkoutPlan } from '../db/program';
-import { getLastWeightForVariation } from '../db/program';
+import { getLastWeightForVariation, getNextSession } from '../db/program';
 import type { UserProfile } from '../db/profile';
 import { saveBarWeight } from '../db/profile';
 import {
   getSuggestedSwaps, applySessionSwap, applyProgramSwap, calcSwapRepRange,
-  type SwapSuggestion,
+  calcSwapRestAndSets, type SwapSuggestion,
 } from '../db/swap';
 import { getExerciseInfo, videoSearchQuery, type ExerciseInfo } from '../db/exerciseInfo';
+import { buildWarmups } from '../db/warmup';
+import { warmupsEnabled } from '../db/warmupPrefs';
 import { chatWithCoach, generateWeeklyRecap, type ChatMsg } from '../db/coachVoice';
+import { logCardio } from '../db/cardioLog';
+import type { CardioPrescription } from '../db/cardio';
 import { getBestE1RM } from '../db/stats';
 import { getWeeklyRecapData, buildRecapFallback } from '../db/recap';
+import { getProgressHighlight, highlightSentence } from '../db/progressHighlight';
 import type { ResumeData } from '../db/resume';
+import { unitsOf, unitLabel, toDisplay, toLbs, stepSize, fmtVolume } from '../units';
+import { scheduleRestAlert, cancelRestAlert } from '../notifications';
 import { getWeekStats } from '../db/home';
 import { Image } from 'react-native';
+import type { UiPalette } from '../theme';
+import { usePalette, useThemedStyles } from '../useTheme';
 
 /**
  * 2-frame demo "animation" — the exercise photos are start/end positions,
  * so alternating them reads as a movement demo (the classic JEFIT trick).
  */
 function ExerciseDemo({ urls }: { urls: string[] }) {
+  const s = useThemedStyles(makeStyles);
   const [frame, setFrame] = useState(0);
   useEffect(() => {
     if (urls.length < 2) return;
@@ -112,13 +122,6 @@ interface LiveSet {
 
 // ── Warm-up ramp: 2 light sets before heavy compounds ──
 function round5(w: number) { return Math.max(0, Math.round(w / 5) * 5); }
-function buildWarmups(workingWeight: number, isCompound: boolean): Array<{ w: number; r: number }> {
-  if (!isCompound || workingWeight < 60) return [];
-  return [
-    { w: round5(workingWeight * 0.5),  r: 8 },
-    { w: round5(workingWeight * 0.75), r: 4 },
-  ];
-}
 
 // ── Plate math: per-side breakdown for the user's bar ──
 // Bars aren't universal: 45 = men's Olympic, 33 = women's Olympic,
@@ -147,6 +150,7 @@ interface LiveExercise {
   isCompound:  boolean;
   equipment:   string | null;
   isBilateral: boolean; // false = unilateral, reps count per side
+  rirTarget:   string;  // e.g. 'Leave 1-2 reps in reserve'
   orderIndex:  number;  // position in program day — needed for "update program" swap
   sets: LiveSet[];
   difficultyRating: 1 | 2 | 3 | 4 | 5 | null;
@@ -169,10 +173,17 @@ interface Props {
   targetDate?: Date;
   /** Set when recovering an interrupted workout — reuses the existing rows. */
   resume?: ResumeData;
+  onOpenExercise?: (variationId: string) => void;
 }
 
-export default function WorkoutScreen({ onExit, plan, profile, targetDate, resume }: Props) {
+export default function WorkoutScreen({ onExit, plan, profile, targetDate, resume, onOpenExercise }: Props) {
+  const C = usePalette();
+  const s = useThemedStyles(makeStyles);
   useKeepAwake(); // phones lock mid-set otherwise
+  // Storage is always lbs; U is what the user sees and types.
+  const U = unitsOf(profile.units);
+  const disp = (lbs: number) => toDisplay(lbs, U);
+  const store = (v: number) => toLbs(v, U);
   const [exercises, setExercises]   = useState<LiveExercise[]>([]);
   const [sessionId, setSessionId]   = useState<string | null>(null);
   const [initialising, setInit]     = useState(true);
@@ -195,6 +206,15 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
   const [prBanner, setPrBanner]             = useState<string | null>(null);
   const prTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [recapText, setRecapText]           = useState<string | null>(null); // non-null = show recap sheet
+  const [showCardio, setShowCardio]         = useState(false);
+  const [cardioMins, setCardioMins]         = useState('');
+  const [cardioPick, setCardioPick]         = useState<CardioPrescription | null>(null);
+  const [cardioSwap, setCardioSwap]         = useState(false);
+  // True once the user has backed out of the cardio card. Without this the last
+  // exercise is already rated, so the "Rate & finish" button hides and there is
+  // no way left to complete the session.
+  const [cardioDeferred, setCardioDeferred] = useState(false);
+  const [wuOn, setWuOn] = useState(true);   // resolved before the plan is built
   const [swapVisible, setSwapVisible]       = useState(false);
   const [swapSuggestions, setSwapSuggestions] = useState<SwapSuggestion[]>([]);
   const [swapLoading, setSwapLoading]       = useState(false);
@@ -275,6 +295,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
               isCompound:  ex.isCompound,
               equipment:   ex.equipment,
               isBilateral: ex.isBilateral,
+              rirTarget:   '',
               orderIndex:  ex.orderIndex,
               difficultyRating: (ex.rating as 1|2|3|4|5|null) ?? null,
               note:        ex.note ?? '',
@@ -305,6 +326,11 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
         const sid = await createSession(`${plan.sessionName} — ${dayName}`, plan.programDayId, targetDate);
         setSessionId(sid);
 
+        // Read the warm-up preference BEFORE building sets — reading it after
+        // would build the ramp against a stale default on first launch.
+        const warmOn = await warmupsEnabled();
+        setWuOn(warmOn);
+
         const liveExercises: LiveExercise[] = [];
         for (let ei = 0; ei < plan.exercises.length; ei++) {
           const ex = plan.exercises[ei];
@@ -312,11 +338,11 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
 
           // Warm-up ramp sets live only in UI state — never persisted, so
           // history and progression see working sets only.
-          const liveSets: LiveSet[] = buildWarmups(ex.plannedWeight, ex.isCompound).map((wu, wi) => ({
+          const liveSets: LiveSet[] = buildWarmups(ex.plannedWeight, ex.isCompound, ei, warmOn).map((wu, wi) => ({
             id: `wu-${ei}-${wi}`,
             orderIndex: -1,
-            plannedWeight: wu.w,
-            plannedReps: wu.r,
+            plannedWeight: wu.weight,
+            plannedReps: wu.reps,
             actualWeight: '',
             actualReps: '',
             isDone: false,
@@ -348,6 +374,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
             isCompound:   ex.isCompound,
             equipment:    ex.equipment,
             isBilateral:  ex.isBilateral,
+            rirTarget:    ex.rirTarget,
             orderIndex:   ex.orderIndex,
             sets:         liveSets,
             difficultyRating: null,
@@ -396,6 +423,8 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
   function startRest(seconds: number) {
     restEndRef.current = Date.now() + seconds * 1000;
     setRest({ active: true, left: seconds, total: seconds });
+    // Also alert from outside the app, so the phone can go in a pocket
+    scheduleRestAlert(seconds, currentEx?.name ?? 'your next set');
   }
 
   // ── Derived stats (warm-ups excluded) ─────────────────────────────────
@@ -437,7 +466,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
   // convention). Single-implement moves (goblet, concentration) stay "lbs".
   const isPairedDumbbell = (currentEx?.equipment === 'dumbbell')
     && !/goblet|single|one[\s-]arm|one[\s-]leg|concentration/i.test(currentEx?.name ?? '');
-  const unitLabel = isPairedDumbbell ? 'lbs each' : 'lbs';
+  const unitText = isPairedDumbbell ? `${unitLabel(U)} each` : unitLabel(U);
 
   // What number goes in the weight field? Answer it where the doubt happens.
   const weightSemantics =
@@ -473,7 +502,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
   // ── Did It ────────────────────────────────────────────────────────────
   async function handleDidIt(setId: string) {
     const set = currentEx.sets.find(s => s.id === setId)!;
-    const resolvedWeight = parseFloat(set.actualWeight) || set.plannedWeight;
+    const resolvedWeight = store(parseFloat(set.actualWeight) || disp(set.plannedWeight));
     const resolvedReps   = parseInt(set.actualReps, 10) || set.plannedReps;
     // Warm-ups don't gate the rating modal
     const allOthersDone  = currentEx.sets.every(s => s.isWarmup || s.isDone || s.id === setId);
@@ -501,7 +530,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
       if (e1 > currentEx.bestE1RM + 0.5) {
         setExercises(prev => prev.map((ex2, i2) =>
           i2 !== currentExIdx ? ex2 : { ...ex2, bestE1RM: e1 }));
-        setPrBanner(`New best! ${Math.round(e1)} lb e1RM on ${currentEx.name}`);
+        setPrBanner(`New best! ${Math.round(disp(e1))} ${unitLabel(U)} e1RM on ${currentEx.name}`);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         if (prTimerRef.current) clearTimeout(prTimerRef.current);
         prTimerRef.current = setTimeout(() => setPrBanner(null), 3500);
@@ -577,8 +606,22 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
     if (currentExIdx < exercises.length - 1) {
       setCurrentExIdx(i => i + 1);
       scrollRef.current?.scrollTo({ y: 0, animated: false });
+    } else if (plan.cardio) {
+      // Cardio comes AFTER the lift, never before — see db/cardio.ts.
+      setCardioMins(String(plan.cardio.minutes));
+      setCardioPick(plan.cardio);   // coach's pick until the user changes it
+      setShowCardio(true);
     } else {
-      // Last exercise — prune skipped/undone sets, then close session
+      await finishWorkout();
+    }
+  }
+
+  /**
+   * Close out the session. Split from the rating handler so the cardio card
+   * can sit between the last set and the save without duplicating any of it.
+   */
+  async function finishWorkout() {
+    {
       if (sessionId) {
         await pruneUndoneSets(sessionId);
         await completeSession(sessionId, resolveCompletedAt());
@@ -589,7 +632,13 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
         const stats = await getWeekStats();
         if (profile.daysPerWeek && stats.doneThisWeek === profile.daysPerWeek) {
           const data = await getWeeklyRecapData();
-          const fallback = buildRecapFallback(data, profile.daysPerWeek);
+          const progressNote = highlightSentence(await getProgressHighlight());
+          // Where the rotation picks up, so the recap ends pointing forward
+          // rather than just totting up what already happened.
+          const nextUp = profile.activeProgramId
+            ? (await getNextSession(profile.activeProgramId))?.sessionName ?? null
+            : null;
+          const fallback = buildRecapFallback(data, profile.daysPerWeek, progressNote, nextUp);
           setRecapText(fallback); // show immediately
           generateWeeklyRecap({
             ...data,
@@ -603,7 +652,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
 
       Alert.alert(
         'Workout saved ✓',
-        `${doneSets.length} sets · ${Math.round(totalVolume).toLocaleString()} lbs · ${formatTime(elapsed)}`,
+        `${doneSets.length} sets · ${fmtVolume(totalVolume, U)} · ${formatTime(elapsed)}`,
         [{ text: 'Done', onPress: onExit }],
       );
     }
@@ -650,13 +699,26 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
     );
     const newWeight = await getLastWeightForVariation(pendingSwap.variationId);
 
+    // Rest and set count must move with the exercise. Without this a leg
+    // extension kept the barbell squat's 150-second rest, and the reverse left
+    // a heavy compound resting 75 seconds.
+    const { restSeconds: newRest, sets: newSets } = calcSwapRestAndSets(
+      pendingSwap.isCompound,
+      currentEx.sets.filter(s2 => !s2.isWarmup).length,
+      currentEx.isCompound,
+      profile.goal,
+      profile.age ?? null,
+      profile.sessionMinutes ?? null,
+    );
+
     await applySessionSwap(currentEx.id, currentEx.variationId, pendingSwap.variationId, newRepMin, newWeight);
 
     if (scope === 'program') {
-      await applyProgramSwap(plan.programDayId, currentEx.orderIndex, pendingSwap.variationId, newRepMin, newRepMax);
+      await applyProgramSwap(plan.programDayId, currentEx.orderIndex, pendingSwap.variationId, newRepMin, newRepMax, newRest, newSets);
     }
 
-    // Update live state
+    // Update live state — including restSeconds, or the timer keeps counting
+    // the old exercise's rest for the remainder of the session.
     setExercises(prev => prev.map((ex, i) => {
       if (i !== currentExIdx) return ex;
       return {
@@ -671,6 +733,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
         isCompound:  pendingSwap.isCompound,
         equipment:   pendingSwap.equipLabel.toLowerCase(),
         isBilateral: true, // unknown for swaps — hide the per-side hint
+        rirTarget:   ex.rirTarget,
         lastSummary: newWeight > 0 ? `${newWeight} lbs (most recent)` : null,
         coachNote:   null,
         sets: [
@@ -678,8 +741,8 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
           ...buildWarmups(newWeight, pendingSwap.isCompound).map((wu, wi) => ({
             id: `wu-swap-${Date.now()}-${wi}`,
             orderIndex: -1,
-            plannedWeight: wu.w,
-            plannedReps: wu.r,
+            plannedWeight: wu.weight,
+            plannedReps: wu.reps,
             actualWeight: '',
             actualReps: '',
             isDone: false,
@@ -761,6 +824,21 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
         </TouchableOpacity>
       </View>
 
+      {/* ── Cardio, on the last exercise only ────────────────────────────────
+          This used to sit here for the whole session, which turned out to be
+          noise — you cannot act on it until the lifting is done. It now appears
+          when it is actually imminent. To check earlier, it is listed in the
+          exercise list (the ☰ icon). Plain text, not a button: the only place
+          you can change it is the card that follows. */}
+      {plan.cardio && currentExIdx === exercises.length - 1 && (
+        <View style={s.cardioStrip}>
+          <Ionicons name="pulse" size={14} color={C.GREEN} />
+          <Text style={s.cardioStripText}>
+            After this: {(cardioPick ?? plan.cardio).minutes} min {(cardioPick ?? plan.cardio).label.toLowerCase()}
+          </Text>
+        </View>
+      )}
+
       {/* ── Session progress bar ── */}
       <View style={s.progressTrack}>
         <View style={[s.progressFill, { width: `${Math.round(sessionProgress * 100)}%` as any }]} />
@@ -770,7 +848,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
       <View style={s.statsBar}>
         <StatChip label="TIME"   value={formatTime(elapsed)} />
         <View style={s.statDiv} />
-        <StatChip label="VOLUME" value={`${Math.round(totalVolume).toLocaleString()} lbs`} />
+        <StatChip label="VOLUME" value={fmtVolume(totalVolume, U)} />
         <View style={s.statDiv} />
         <StatChip label="REPS"   value={String(totalReps)} />
       </View>
@@ -785,6 +863,11 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
         >
           <View style={s.exCard}>
             <View style={s.exCardTop}>
+              {/* Deliberately NOT a link to exercise history. This screen calls
+                  createSession() on mount with no guard, so unmounting mid-workout
+                  and returning would start a second session and orphan the sets
+                  already logged. The previous-session summary below covers the
+                  in-workout need; full history lives in Progress and the Library. */}
               <Text style={s.exName}>{currentEx.name}</Text>
               <View style={s.exCardTopRight}>
                 <View style={[s.muscleChip, { backgroundColor: currentEx.muscleColor + '28' }]}>
@@ -810,6 +893,9 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
             {currentEx.coachNote && (
               <Text style={s.coachNote}>Coach: {currentEx.coachNote}</Text>
             )}
+            {currentEx.rirTarget ? (
+              <Text style={s.rirLine}>{currentEx.rirTarget}</Text>
+            ) : null}
             {activePlate && (
               <TouchableOpacity onPress={cycleBarWeight} activeOpacity={0.6}>
                 <Text style={s.plateLine}>
@@ -850,8 +936,9 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
                 key={set.id}
                 setNumber={workingNumber}
                 isWarmup={set.isWarmup}
-                unitLabel={unitLabel}
-                plannedWeight={set.plannedWeight}
+                unitLabel={unitText}
+                step={stepSize(U)}
+                plannedWeight={disp(set.plannedWeight)}
                 plannedReps={set.plannedReps}
                 actualWeight={set.actualWeight}
                 actualReps={set.actualReps}
@@ -879,6 +966,25 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
             </TouchableOpacity>
           )}
 
+          {/* The last exercise is rated but the session is still open — because
+              the user backed out of the cardio card. Give them the way back. */}
+          {cardioDeferred && currentExIdx === exercises.length - 1
+            && currentEx.difficultyRating != null && !showCardio && (
+            <TouchableOpacity
+              style={s.rateBtn}
+              onPress={() => {
+                if (plan.cardio) {
+                  if (!cardioPick) setCardioPick(plan.cardio);
+                  setShowCardio(true);
+                } else {
+                  finishWorkout();
+                }
+              }}
+            >
+              <Text style={s.rateBtnText}>Finish workout</Text>
+            </TouchableOpacity>
+          )}
+
           <View style={{ height: 160 }} />
         </ScrollView>
       </KeyboardAvoidingView>
@@ -886,7 +992,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
       {/* ── PR banner ── */}
       {prBanner && (
         <View style={s.prBanner}>
-          <Ionicons name="trophy" size={16} color="#052e12" style={{ marginRight: 8 }} />
+          <Ionicons name="trophy" size={16} color="#15181A" style={{ marginRight: 8 }} />
           <Text style={s.prBannerText}>{prBanner}</Text>
         </View>
       )}
@@ -897,7 +1003,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
         onPress={() => setChatVisible(true)}
         activeOpacity={0.85}
       >
-        <Ionicons name="flame" size={24} color="#052e12" />
+        <Ionicons name="flame" size={24} color="#15181A" />
       </TouchableOpacity>
 
       {/* ── Rest timer ── */}
@@ -905,9 +1011,16 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
         <RestTimerBar
           secondsLeft={rest.left}
           totalSeconds={rest.total}
-          onSkip={() => setRest(r => ({ ...r, active: false }))}
+          onSkip={() => { cancelRestAlert(); setRest(r => ({ ...r, active: false })); }}
+          onSubFifteen={() => {
+            restEndRef.current = Math.max(Date.now() + 1000, restEndRef.current - 15_000);
+            const left = Math.max(1, Math.round((restEndRef.current - Date.now()) / 1000));
+            scheduleRestAlert(left, currentEx?.name ?? 'your next set');
+            setRest(r => ({ ...r, left }));
+          }}
           onAddThirty={() => {
             restEndRef.current += 30_000;
+            scheduleRestAlert(Math.max(1, Math.round((restEndRef.current - Date.now()) / 1000)), currentEx?.name ?? 'your next set');
             setRest(r => ({ ...r, left: r.left + 30, total: r.total + 30 }));
           }}
         />
@@ -928,10 +1041,10 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
               <View style={s.swapHandle} />
               <Text style={s.modalTitle}>{currentEx.name}</Text>
             </View>
-            <Text style={s.modalSub}>HOW HARD WAS THAT?</Text>
+            <Text style={s.modalSub}>HOW MANY REPS DID YOU HAVE LEFT?</Text>
 
             <View style={s.ratingRow}>
-              {RATING_LABELS.map(({ value, label }) => (
+              {RATING_LABELS.map(({ value, label, rir }) => (
                 <TouchableOpacity
                   key={value}
                   style={[s.ratingBtn, tempRating === value && s.ratingBtnOn]}
@@ -939,6 +1052,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
                 >
                   <Text style={[s.ratingNum, tempRating === value && s.ratingNumOn]}>{value}</Text>
                   <Text style={[s.ratingLabel, tempRating === value && s.ratingLabelOn]}>{label}</Text>
+                  <Text style={[s.ratingRir, tempRating === value && s.ratingLabelOn]}>{rir}</Text>
                 </TouchableOpacity>
               ))}
             </View>
@@ -964,9 +1078,13 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
                 {currentExIdx < exercises.length - 1 ? 'Next Exercise →' : 'Finish Workout'}
               </Text>
             </TouchableOpacity>
-            {nextExercise && (
+            {nextExercise ? (
               <Text style={s.upNextText}>Up next: {nextExercise.name}</Text>
-            )}
+            ) : plan.cardio ? (
+              <Text style={s.upNextText}>
+                Up next: {plan.cardio.minutes} min {plan.cardio.label.toLowerCase()}
+              </Text>
+            ) : null}
           </Animated.View>
         </KeyboardAvoidingView>
       </Modal>
@@ -996,6 +1114,15 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
                   </TouchableOpacity>
                 );
               })}
+              {plan.cardio && (
+                <View style={[s.exListRow, { opacity: 0.75 }]}>
+                  <View style={[s.exListDot, { backgroundColor: C.GREEN }]} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={s.exListName}>{plan.cardio.label}</Text>
+                    <Text style={s.exListProgress}>{plan.cardio.minutes} min · after your lifts</Text>
+                  </View>
+                </View>
+              )}
             </ScrollView>
           </View>
         </TouchableOpacity>
@@ -1010,12 +1137,155 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
               <Text style={s.recapTitle}>Week complete</Text>
             </View>
             <Text style={s.recapSession}>
-              Today: {doneSets.length} sets · {Math.round(totalVolume).toLocaleString()} lbs · {formatTime(elapsed)}
+              Today: {doneSets.length} sets · {fmtVolume(totalVolume, U)} · {formatTime(elapsed)}
             </Text>
             <Text style={s.recapBody}>{recapText}</Text>
             <TouchableOpacity style={s.recapBtn} onPress={onExit} activeOpacity={0.85}>
               <Text style={s.recapBtnText}>Done for the week</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── Cardio finisher ──────────────────────────────────────────────────
+          ONE modal with two faces. React Native cannot reliably present a
+          second Modal on top of a visible one — it silently renders nothing,
+          which is exactly what "Do something else" used to do. So the picker
+          is a state of this modal, not a sibling of it. */}
+      <Modal visible={showCardio} transparent animationType="slide" statusBarTranslucent
+             onRequestClose={() => {
+               if (cardioSwap) { setCardioSwap(false); return; }  // back out of the picker first
+               // Dismissing must NOT complete the session — same as the X.
+               setShowCardio(false);
+               setCardioDeferred(true);
+             }}>
+        <View style={s.scopeBg}>
+          <View style={s.recapCard}>
+            {cardioSwap ? (
+              /* ── Face 2: pick something else ── */
+              <>
+                <View style={s.recapHeader}>
+                  <Ionicons name="swap-horizontal" size={24} color={C.GREEN} />
+                  <Text style={s.recapTitle}>Pick your cardio</Text>
+                </View>
+                <Text style={s.cardioWhy}>Ranked for today. Your call.</Text>
+
+                <ScrollView style={{ maxHeight: 320, marginTop: 16 }}>
+                  {plan.cardioAlts.map(opt => {
+                    const active = opt.modalityId === cardioPick?.modalityId;
+                    return (
+                      <TouchableOpacity
+                        key={opt.modalityId}
+                        style={[s.cardioOpt, active && s.cardioOptActive]}
+                        activeOpacity={0.7}
+                        onPress={() => {
+                          setCardioPick({
+                            modalityId: opt.modalityId,
+                            label:      opt.label,
+                            minutes:    opt.minutes,
+                            intensity:  plan.cardio?.intensity ?? 'easy',
+                            rationale:  opt.note,
+                            weeklyNote: plan.cardio?.weeklyNote ?? null,
+                          });
+                          setCardioMins(String(opt.minutes));
+                          setCardioSwap(false);
+                        }}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={s.cardioOptLabel}>{opt.label}</Text>
+                          <Text style={s.cardioOptNote}>{opt.note}</Text>
+                        </View>
+                        {active && <Ionicons name="checkmark-circle" size={20} color={C.GREEN} />}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                <TouchableOpacity style={s.cardioSkip} onPress={() => setCardioSwap(false)} activeOpacity={0.7}>
+                  <Text style={s.cardioSkipText}>Back</Text>
+                </TouchableOpacity>
+              </>
+            ) : (
+              /* ── Face 1: the coach's prescription ── */
+              <>
+                <View style={s.recapHeader}>
+                  <Ionicons name="pulse" size={26} color={C.GREEN} />
+                  <Text style={[s.recapTitle, { flex: 1 }]}>Finish with cardio</Text>
+                  {/* Escape hatch. The session is NOT completed — the user goes
+                      back to their sets (e.g. to fix the last exercise) and
+                      finishes via the button that appears there. */}
+                  <TouchableOpacity
+                    onPress={() => { setShowCardio(false); setCardioDeferred(true); }}
+                    hitSlop={HIT}
+                  >
+                    <Ionicons name="close" size={22} color={C.DIM} />
+                  </TouchableOpacity>
+                </View>
+
+                <Text style={s.cardioRx}>
+                  {cardioPick?.minutes} min · {cardioPick?.label}
+                </Text>
+                <Text style={s.cardioWhy}>{cardioPick?.rationale}</Text>
+                {cardioPick?.weeklyNote && (
+                  <Text style={s.cardioWeekly}>{cardioPick.weeklyNote}</Text>
+                )}
+
+                {plan.cardioAlts.length > 1 && (
+                  <TouchableOpacity style={s.cardioChange} onPress={() => setCardioSwap(true)} activeOpacity={0.7}>
+                    <Ionicons name="swap-horizontal" size={15} color={C.GREEN} />
+                    <Text style={s.cardioChangeText}>
+                      Do something else ({plan.cardioAlts.length - 1} other options)
+                    </Text>
+                  </TouchableOpacity>
+                )}
+
+                <Text style={s.cardioLabel}>MINUTES YOU ACTUALLY DID</Text>
+                <TextInput
+                  style={s.cardioInput}
+                  value={cardioMins}
+                  onChangeText={setCardioMins}
+                  keyboardType="number-pad"
+                  selectTextOnFocus
+                  placeholder={String(cardioPick?.minutes ?? '')}
+                  placeholderTextColor={C.DIM}
+                />
+
+                <TouchableOpacity
+                  style={s.recapBtn}
+                  activeOpacity={0.85}
+                  onPress={async () => {
+                    const mins = parseInt(cardioMins, 10);
+                    if (sessionId && cardioPick) {
+                      // source tells the coach whether this was its idea or
+                      // yours — repeated user picks become a learned preference.
+                      const source = cardioPick.modalityId === plan.cardio?.modalityId ? 'coach' : 'user';
+                      await logCardio(sessionId, cardioPick, Number.isFinite(mins) ? mins : null, null, source);
+                    }
+                    setShowCardio(false);
+                    await finishWorkout();
+                  }}
+                >
+                  <Text style={s.recapBtnText}>Log it &amp; finish</Text>
+                </TouchableOpacity>
+
+                {/* Skipping is first-class — an unlogged block is still recorded
+                    as prescribed-but-not-done, which is honest. */}
+                <TouchableOpacity
+                  style={s.cardioSkip}
+                  activeOpacity={0.7}
+                  onPress={async () => {
+                    if (sessionId && cardioPick) {
+                      const source = cardioPick.modalityId === plan.cardio?.modalityId ? 'coach' : 'user';
+                      await logCardio(sessionId, cardioPick, null, null, source);
+                    }
+                    setShowCardio(false);
+                    await finishWorkout();
+                  }}
+                >
+                  <Text style={s.cardioSkipText}>Skip cardio today</Text>
+                </TouchableOpacity>
+              </>
+            )}
           </View>
         </View>
       </Modal>
@@ -1062,7 +1332,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
                 onPress={handleSendChat}
                 disabled={!chatInput.trim() || chatBusy}
               >
-                <Ionicons name="arrow-up" size={20} color="#052e12" />
+                <Ionicons name="arrow-up" size={20} color="#15181A" />
               </TouchableOpacity>
             </View>
           </Animated.View>
@@ -1089,7 +1359,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
                 )}
                 activeOpacity={0.8}
               >
-                <Ionicons name="logo-youtube" size={16} color="#ef4444" style={{ marginRight: 8 }} />
+                <Ionicons name="logo-youtube" size={16} color="#FF5F52" style={{ marginRight: 8 }} />
                 <Text style={s.videoBtnText}>Watch form video on YouTube</Text>
               </TouchableOpacity>
               {exInfo?.instructions.map((step, i) => (
@@ -1188,6 +1458,7 @@ export default function WorkoutScreen({ onExit, plan, profile, targetDate, resum
 // ---------------------------------------------------------------------------
 
 function StatChip({ label, value }: { label: string; value: string }) {
+  const s = useThemedStyles(makeStyles);
   return (
     <View style={s.statChip}>
       <Text style={s.statLabel}>{label}</Text>
@@ -1202,12 +1473,14 @@ function StatChip({ label, value }: { label: string; value: string }) {
 
 const HIT = { top: 12, bottom: 12, left: 12, right: 12 };
 
+// Five taps, but each maps to reps-in-reserve — the measure the research uses.
+// Wording stays plain so it's answerable in two seconds between sets.
 const RATING_LABELS = [
-  { value: 1, label: 'Easy'  },
-  { value: 2, label: 'Light' },
-  { value: 3, label: 'Solid' },
-  { value: 4, label: 'Hard'  },
-  { value: 5, label: 'Max'   },
+  { value: 1, label: 'Easy',  rir: '5+ left' },
+  { value: 2, label: 'Light', rir: '4 left'  },
+  { value: 3, label: 'Solid', rir: '3 left'  },
+  { value: 4, label: 'Hard',  rir: '1-2 left'},
+  { value: 5, label: 'Max',   rir: 'nothing' },
 ];
 
 function formatTime(s: number) {
@@ -1218,49 +1491,40 @@ function formatTime(s: number) {
 // Styles
 // ---------------------------------------------------------------------------
 
-const C = {
-  BG:    '#0d0d0d',
-  SURF:  '#1a1a1a',
-  BORDER:'#252525',
-  TEXT:  '#ffffff',
-  DIM:   '#666666',
-  GREEN: '#22c55e',
-  MODAL: '#111111',
-} as const;
 
-const s = StyleSheet.create({
+const makeStyles = (C: UiPalette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: C.BG },
 
   header:        { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: C.BORDER },
   headerBtn:     { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   headerBtnText: { color: C.DIM, fontSize: 18 },
-  headerTitle:   { flex: 1, textAlign: 'center', color: C.TEXT, fontSize: 12, fontWeight: '700', letterSpacing: 2 },
+  headerTitle:   { flex: 1, textAlign: 'center', color: C.TEXT, fontSize: 12, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 2 },
 
   progressTrack: { height: 3, backgroundColor: C.BORDER },
   progressFill:  { height: 3, backgroundColor: C.GREEN, borderRadius: 2 },
   upNextText:    { color: C.DIM, fontSize: 12, textAlign: 'center', marginTop: 12 },
 
   // PR banner
-  prBanner:     { position: 'absolute', top: 110, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', backgroundColor: C.GREEN, borderRadius: 24, paddingHorizontal: 18, paddingVertical: 10, elevation: 10, shadowColor: '#000', shadowOpacity: 0.5, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, zIndex: 20 },
-  prBannerText: { color: '#052e12', fontSize: 14, fontWeight: '800' },
+  prBanner:     { position: 'absolute', top: 110, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', backgroundColor: C.GREEN, borderRadius: 24, paddingHorizontal: 18, paddingVertical: 10, elevation: 10, shadowColor: C.ON_ACCENT, shadowOpacity: 0.5, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, zIndex: 20 },
+  prBannerText: { color: C.INPUT, fontSize: 14, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
 
   // Weekly recap
   recapCard:    { backgroundColor: C.MODAL, borderRadius: 22, padding: 24, width: '100%', borderWidth: 1, borderColor: C.GREEN + '44' },
   recapHeader:  { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 6 },
-  recapTitle:   { color: C.TEXT, fontSize: 22, fontWeight: '800' },
+  recapTitle:   { color: C.TEXT, fontSize: 22, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
   recapSession: { color: C.DIM, fontSize: 13, marginBottom: 16 },
-  recapBody:    { color: '#d4d4d4', fontSize: 15, lineHeight: 23, marginBottom: 22 },
+  recapBody:    { color: C.BODY, fontSize: 15, lineHeight: 23, marginBottom: 22 },
   recapBtn:     { backgroundColor: C.GREEN, borderRadius: 12, paddingVertical: 15, alignItems: 'center' },
-  recapBtnText: { color: '#052e12', fontSize: 16, fontWeight: '800' },
+  recapBtnText: { color: C.INPUT, fontSize: 16, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
 
   // Coach chat
-  chatBubble:    { position: 'absolute', right: 16, bottom: 28, width: 52, height: 52, borderRadius: 26, backgroundColor: C.GREEN, alignItems: 'center', justifyContent: 'center', elevation: 8, shadowColor: '#000', shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
+  chatBubble:    { position: 'absolute', right: 16, bottom: 28, width: 52, height: 52, borderRadius: 26, backgroundColor: C.GREEN, alignItems: 'center', justifyContent: 'center', elevation: 8, shadowColor: C.ON_ACCENT, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
   chatScroll:    { paddingHorizontal: 20, marginTop: 4, flexGrow: 0 },
   chatEmpty:     { color: C.DIM, fontSize: 13, lineHeight: 19, paddingVertical: 16 },
   chatMsg:       { borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, marginBottom: 8, maxWidth: '85%' },
   chatMsgUser:   { backgroundColor: C.GREEN, alignSelf: 'flex-end' },
   chatMsgCoach:  { backgroundColor: C.SURF, alignSelf: 'flex-start', borderWidth: 1, borderColor: C.BORDER },
-  chatMsgUserText:  { color: '#052e12', fontSize: 14, lineHeight: 20 },
+  chatMsgUserText:  { color: C.INPUT, fontSize: 14, lineHeight: 20 },
   chatMsgCoachText: { color: C.TEXT, fontSize: 14, lineHeight: 20 },
   chatTyping:    { color: C.DIM, fontSize: 12, fontStyle: 'italic', marginBottom: 8 },
   chatInputRow:  { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingHorizontal: 16, paddingTop: 10, borderTopWidth: 1, borderTopColor: C.BORDER },
@@ -1269,8 +1533,8 @@ const s = StyleSheet.create({
 
   statsBar:  { flexDirection: 'row', alignItems: 'center', backgroundColor: C.SURF, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.BORDER },
   statChip:  { flex: 1, alignItems: 'center' },
-  statLabel: { color: C.DIM, fontSize: 9, fontWeight: '700', letterSpacing: 1.2 },
-  statValue: { color: C.TEXT, fontSize: 15, fontWeight: '700', marginTop: 2 },
+  statLabel: { color: C.DIM, fontSize: 9, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 1.2 },
+  statValue: { color: C.TEXT, fontSize: 15, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', marginTop: 2 },
   statDiv:   { width: 1, height: 28, backgroundColor: C.BORDER },
 
   scroll:        { flex: 1 },
@@ -1278,63 +1542,91 @@ const s = StyleSheet.create({
 
   exCard:      { backgroundColor: C.SURF, borderRadius: 14, padding: 16, marginTop: 16, marginBottom: 6, borderWidth: 1, borderColor: C.BORDER },
   exCardTop:   { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
-  exName:      { color: C.TEXT, fontSize: 21, fontWeight: '700', flex: 1, lineHeight: 26 },
+  exName:      { color: C.TEXT, fontSize: 21, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', flex: 1, lineHeight: 26 },
   muscleChip:  { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 20, flexShrink: 0 },
-  muscleChipText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
+  muscleChipText: { fontSize: 10, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 0.8 },
   prLine:      { color: C.DIM, fontSize: 12, marginTop: 10 },
-  coachNote:   { color: C.GREEN, fontSize: 12, marginTop: 6, fontWeight: '600' },
-  plateLine:   { color: C.GREEN, fontSize: 12, marginTop: 6, fontWeight: '600' },
+  coachNote:   { color: C.GREEN, fontSize: 12, marginTop: 6, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
+  plateLine:   { color: C.GREEN, fontSize: 12, marginTop: 6, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
   plateHintTap:{ color: C.DIM, fontSize: 10, fontWeight: '400' },
+  rirLine:     { color: C.DIM2, fontSize: 12, marginTop: 6, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
+  cardioRx:    { color: C.TEXT, fontSize: 22, fontFamily: 'Archivo_800ExtraBold', letterSpacing: -0.4, marginTop: 4 },
+  cardioWhy:   { color: C.DIM2, fontSize: 14, lineHeight: 20, marginTop: 8 },
+  cardioLabel: { color: C.DIM, fontSize: 11, fontFamily: 'Archivo_800ExtraBold', letterSpacing: 1.4, marginTop: 22, marginBottom: 8 },
+  cardioInput: {
+    color: C.TEXT, fontSize: 30, fontFamily: 'Archivo_800ExtraBold',
+    borderWidth: 1, borderColor: C.BORDER, borderRadius: 8,
+    paddingVertical: 12, paddingHorizontal: 16, textAlign: 'center',
+  },
+  cardioWeekly: { color: C.DIM, fontSize: 12, lineHeight: 18, marginTop: 10 },
+  cardioStrip: {
+    flexDirection: 'row', alignItems: 'center', gap: 7,
+    paddingHorizontal: 20, paddingBottom: 10,
+  },
+  cardioStripText: { color: C.DIM2, fontSize: 12, fontWeight: '600', fontFamily: 'Archivo_600SemiBold', flex: 1 },
+  cardioChange:     { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 14 },
+  cardioChangeText: { color: C.GREEN, fontSize: 13, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
+  cardioOpt: {
+    flexDirection: 'row', alignItems: 'center', gap: 10,
+    paddingVertical: 13, paddingHorizontal: 14, borderRadius: 8,
+    borderWidth: 1, borderColor: C.BORDER, marginBottom: 8,
+  },
+  cardioOptActive: { borderColor: C.GREEN },
+  cardioOptLabel:  { color: C.TEXT, fontSize: 15, fontFamily: 'Archivo_800ExtraBold' },
+  cardioOptNote:   { color: C.DIM, fontSize: 12, marginTop: 2 },
+  cardioSkip:     { alignItems: 'center', paddingVertical: 14, marginTop: 4 },
+  cardioSkipText: { color: C.DIM, fontSize: 14, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
 
   // Exercise info modal
   infoScroll:   { paddingHorizontal: 20, marginTop: 4 },
   infoImage:    { width: '100%', height: 180, borderRadius: 12, marginBottom: 14, backgroundColor: C.SURF },
-  videoBtn:     { backgroundColor: '#ef444418', borderWidth: 1, borderColor: '#ef444455', borderRadius: 10, paddingVertical: 12, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', marginBottom: 16 },
-  videoBtnText: { color: '#ef4444', fontSize: 13, fontWeight: '700' },
+  videoBtn:     { backgroundColor: '#FF5F5218', borderWidth: 1, borderColor: '#FF5F5255', borderRadius: 10, paddingVertical: 12, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', marginBottom: 16 },
+  videoBtnText: { color: C.RED, fontSize: 13, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
   infoStepRow:  { flexDirection: 'row', gap: 10, marginBottom: 10, alignItems: 'flex-start' },
-  infoStepNum:  { color: C.GREEN, fontSize: 13, fontWeight: '800', width: 18, marginTop: 1 },
-  infoStepText: { color: '#ccc', fontSize: 14, lineHeight: 20, flex: 1 },
+  infoStepNum:  { color: C.GREEN, fontSize: 13, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold', width: 18, marginTop: 1 },
+  infoStepText: { color: C.BODY, fontSize: 14, lineHeight: 20, flex: 1 },
 
   colHeaders: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, marginBottom: 4, marginTop: 10 },
-  weightHint: { color: C.DIM, fontSize: 11, paddingHorizontal: 12, marginBottom: 8, fontWeight: '600' },
-  colHeader:  { color: C.DIM, fontSize: 9, fontWeight: '700', letterSpacing: 1.2 },
-  repRange:   { color: C.GREEN, fontSize: 9, fontWeight: '700', letterSpacing: 0.5, marginTop: 1 },
+  weightHint: { color: C.DIM, fontSize: 11, paddingHorizontal: 12, marginBottom: 8, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
+  colHeader:  { color: C.DIM, fontSize: 9, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 1.2 },
+  repRange:   { color: C.GREEN, fontSize: 9, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 0.5, marginTop: 1 },
 
   addSetBtn:  { marginTop: 10, paddingVertical: 13, alignItems: 'center', borderRadius: 10, borderWidth: 1, borderColor: C.BORDER, borderStyle: 'dashed' },
-  addSetText: { color: C.DIM, fontSize: 14, fontWeight: '600' },
+  addSetText: { color: C.DIM, fontSize: 14, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
   rateBtn:    { marginTop: 12, paddingVertical: 15, alignItems: 'center', borderRadius: 12, backgroundColor: C.GREEN },
-  rateBtnText:{ color: '#000', fontSize: 15, fontWeight: '800' },
+  rateBtnText:{ color: C.ON_ACCENT, fontSize: 15, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
 
   // Rating modal — KAV is the root so the card lifts above the keyboard
-  modalBack:  { flex: 1, backgroundColor: '#000000b0', justifyContent: 'flex-end' },
+  modalBack:  { flex: 1, backgroundColor: C.SCRIM, justifyContent: 'flex-end' },
   modalCard:  { backgroundColor: C.MODAL, borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 24, paddingBottom: 44, borderTopWidth: 1, borderTopColor: C.BORDER },
-  modalTitle: { color: C.TEXT, fontSize: 20, fontWeight: '700' },
-  modalSub:   { color: C.DIM, fontSize: 10, fontWeight: '700', letterSpacing: 1.5, marginTop: 22, marginBottom: 12 },
+  modalTitle: { color: C.TEXT, fontSize: 20, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
+  modalSub:   { color: C.DIM, fontSize: 10, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 1.5, marginTop: 22, marginBottom: 12 },
 
   ratingRow:     { flexDirection: 'row', gap: 8 },
   ratingBtn:     { flex: 1, paddingVertical: 14, borderRadius: 10, backgroundColor: C.SURF, alignItems: 'center', borderWidth: 1, borderColor: C.BORDER },
   ratingBtnOn:   { backgroundColor: C.GREEN + '1e', borderColor: C.GREEN },
-  ratingNum:     { color: '#888', fontSize: 20, fontWeight: '700' },
+  ratingNum:     { color: C.DIM2, fontSize: 20, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
   ratingNumOn:   { color: C.GREEN },
-  ratingLabel:   { color: '#555', fontSize: 10, marginTop: 4, fontWeight: '600' },
+  ratingLabel:   { color: C.DIM, fontSize: 10, marginTop: 4, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
+  ratingRir:     { color: C.DIM, fontSize: 8.5, marginTop: 2 },
   ratingLabelOn: { color: C.GREEN + 'cc' },
 
   noteInput: { backgroundColor: C.SURF, borderRadius: 10, padding: 14, color: C.TEXT, fontSize: 14, height: 80, borderWidth: 1, borderColor: C.BORDER, textAlignVertical: 'top' },
 
   nextBtn:     { backgroundColor: C.GREEN, borderRadius: 12, paddingVertical: 15, alignItems: 'center', marginTop: 20 },
   nextBtnOff:  { opacity: 0.25 },
-  nextBtnText: { color: '#000', fontSize: 16, fontWeight: '800' },
+  nextBtnText: { color: C.ON_ACCENT, fontSize: 16, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
 
-  exListCard:        { position: 'absolute', top: 56, right: 12, backgroundColor: '#1c1c1e', borderRadius: 14, padding: 4, minWidth: 240, maxHeight: 380, borderWidth: 1, borderColor: C.BORDER, shadowColor: '#000', shadowOpacity: 0.6, shadowRadius: 20, elevation: 12 },
+  exListCard:        { position: 'absolute', top: 56, right: 12, backgroundColor: C.STEPPER, borderRadius: 14, padding: 4, minWidth: 240, maxHeight: 380, borderWidth: 1, borderColor: C.BORDER, shadowColor: C.ON_ACCENT, shadowOpacity: 0.6, shadowRadius: 20, elevation: 12 },
   exListScroll:      { flexGrow: 0 },
-  exListTitle:       { color: C.DIM, fontSize: 10, fontWeight: '700', letterSpacing: 1.5, paddingHorizontal: 14, paddingVertical: 10 },
+  exListTitle:       { color: C.DIM, fontSize: 10, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 1.5, paddingHorizontal: 14, paddingVertical: 10 },
   exListRow:         { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 10 },
-  exListRowCurrent:  { backgroundColor: '#ffffff0d' },
+  exListRowCurrent:  { backgroundColor: C.GREEN_BG },
   exListDot:         { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
-  exListName:        { color: '#aaa', fontSize: 14, fontWeight: '500' },
-  exListNameCurrent: { color: C.TEXT, fontWeight: '700' },
+  exListName:        { color: C.DIM2, fontSize: 14, fontWeight: '500' },
+  exListNameCurrent: { color: C.TEXT, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
   exListProgress:    { color: C.DIM, fontSize: 11, marginTop: 2 },
-  exListCheck:       { color: C.GREEN, fontSize: 14, fontWeight: '700' },
+  exListCheck:       { color: C.GREEN, fontSize: 14, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
 
   // Swap button (in exercise card header)
   exCardTopRight:  { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
@@ -1342,16 +1634,16 @@ const s = StyleSheet.create({
   swapIconText:    { color: C.DIM, fontSize: 18, fontWeight: '500' },
 
   // Swap suggestions sheet
-  swapBg:      { flex: 1, justifyContent: 'flex-end', backgroundColor: '#000000a0' },
+  swapBg:      { flex: 1, justifyContent: 'flex-end', backgroundColor: C.SCRIM },
   swapSheet:   { backgroundColor: C.MODAL, borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingTop: 12, paddingBottom: 34, borderTopWidth: 1, borderTopColor: C.BORDER, maxHeight: '80%' },
-  swapHandle:  { width: 36, height: 4, borderRadius: 2, backgroundColor: '#555', alignSelf: 'center', marginBottom: 16 },
+  swapHandle:  { width: 36, height: 4, borderRadius: 2, backgroundColor: C.DIM, alignSelf: 'center', marginBottom: 16 },
   dragZone:    { paddingBottom: 10, paddingTop: 8, marginTop: -12 },
-  swapTitle:   { color: C.TEXT, fontSize: 18, fontWeight: '700', paddingHorizontal: 20, marginBottom: 2 },
-  swapSub:     { color: C.DIM, fontSize: 12, fontWeight: '600', letterSpacing: 0.5, paddingHorizontal: 20, marginBottom: 12 },
+  swapTitle:   { color: C.TEXT, fontSize: 18, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', paddingHorizontal: 20, marginBottom: 2 },
+  swapSub:     { color: C.DIM, fontSize: 12, fontWeight: '600', fontFamily: 'Archivo_600SemiBold', letterSpacing: 0.5, paddingHorizontal: 20, marginBottom: 12 },
   swapList:    { paddingHorizontal: 12 },
   swapRow:     { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 8, paddingVertical: 14, borderRadius: 10 },
   swapDot:     { width: 10, height: 10, borderRadius: 5, flexShrink: 0 },
-  swapRowName: { color: C.TEXT, fontSize: 15, fontWeight: '600' },
+  swapRowName: { color: C.TEXT, fontSize: 15, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
   swapRowMeta: { color: C.DIM, fontSize: 11, marginTop: 2 },
   swapRowArrow:{ color: C.DIM, fontSize: 20 },
   swapEmpty:   { color: C.DIM, fontSize: 14, textAlign: 'center', paddingVertical: 24 },
@@ -1359,13 +1651,13 @@ const s = StyleSheet.create({
   swapCancelText: { color: C.DIM, fontSize: 15 },
 
   // Scope selection modal
-  scopeBg:    { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#000000b0', padding: 24 },
+  scopeBg:    { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: C.SCRIM, padding: 24 },
   scopeCard:  { backgroundColor: C.MODAL, borderRadius: 18, padding: 20, width: '100%', borderWidth: 1, borderColor: C.BORDER },
-  scopeTitle: { color: C.TEXT, fontSize: 19, fontWeight: '700', marginBottom: 4 },
+  scopeTitle: { color: C.TEXT, fontSize: 19, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', marginBottom: 4 },
   scopeSub:   { color: C.DIM, fontSize: 13, marginBottom: 20, lineHeight: 18 },
   scopeBtn:   { backgroundColor: C.SURF, borderRadius: 12, padding: 16, marginBottom: 10, borderWidth: 1, borderColor: C.BORDER },
   scopeBtnPrimary:      { backgroundColor: C.GREEN + '1a', borderColor: C.GREEN },
-  scopeBtnTitle:        { color: C.TEXT, fontSize: 16, fontWeight: '700', marginBottom: 3 },
+  scopeBtnTitle:        { color: C.TEXT, fontSize: 16, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', marginBottom: 3 },
   scopeBtnTitlePrimary: { color: C.GREEN },
   scopeBtnDesc:         { color: C.DIM, fontSize: 12 },
   scopeBtnDescPrimary:  { color: C.GREEN + 'aa' },

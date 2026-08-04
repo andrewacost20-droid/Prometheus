@@ -10,7 +10,7 @@
  * alternatives — the exercise fits if EVERY group has at least one owned item.
  */
 
-export type EquipCategory = 'free_weights' | 'machines' | 'other';
+export type EquipCategory = 'free_weights' | 'machines' | 'other' | 'cardio';
 
 export interface EquipmentItem {
   id:       string;
@@ -49,14 +49,26 @@ export const EQUIPMENT_CATALOG: EquipmentItem[] = [
   { id: 'resistance_bands',       label: 'Resistance Bands',        category: 'other' },
   { id: 'ab_wheel',               label: 'Ab Wheel',                category: 'other' },
   { id: 'ghd',                    label: 'GHD / Back Extension',    category: 'other' },
+  // ── Cardio ────────────────────────────────────────────────────────────────
+  // Kept in their own category so they never count toward the "full gym"
+  // machine heuristic below, and never gate a lifting exercise.
+  { id: 'outdoor',                label: 'Outdoor space',           category: 'cardio' },
+  { id: 'treadmill',              label: 'Treadmill',               category: 'cardio' },
+  { id: 'stationary_bike',        label: 'Stationary Bike',         category: 'cardio' },
+  { id: 'rower',                  label: 'Rowing Machine',          category: 'cardio' },
+  { id: 'elliptical',             label: 'Elliptical',              category: 'cardio' },
+  { id: 'stair_climber',          label: 'Stair Climber',           category: 'cardio' },
+  { id: 'jump_rope',              label: 'Jump Rope',               category: 'cardio' },
 ];
 
 const ALL_ITEM_IDS = EQUIPMENT_CATALOG.map(i => i.id);
 
+// 'outdoor' is in every preset: walking and running need nothing but a door,
+// which is what keeps cardio available to bodyweight and home users.
 export const PRESET_ITEMS: Record<string, string[]> = {
   commercial_gym: ALL_ITEM_IDS,
-  home_gym_basic: ['barbell', 'dumbbells', 'flat_bench', 'adjustable_bench', 'squat_rack', 'pull_up_bar'],
-  bodyweight:     ['pull_up_bar'],
+  home_gym_basic: ['barbell', 'dumbbells', 'flat_bench', 'adjustable_bench', 'squat_rack', 'pull_up_bar', 'outdoor'],
+  bodyweight:     ['pull_up_bar', 'outdoor'],
 };
 
 /** Resolve the owned-item set for a profile (customized list or preset fallback). */
@@ -162,6 +174,34 @@ export function requiredItems(name: string, storedEquip?: string | null): string
         groups.push(['resistance_bands']);
       } else if (n.includes('ab wheel') || n.includes('ab roller')) {
         groups.push(['ab_wheel']);
+      } else if (n.includes('chin')) {
+        // Broader than the 'chin-up'/'chin up' test above, which missed
+        // "Gorilla Chin/Crunch" and "Gironda Sternum Chins" — both hang from a
+        // bar and both were being offered to users who own nothing.
+        groups.push(['pull_up_bar']);
+      } else if (n.includes('dumbbell') || n.includes('kettlebell')) {
+        // The equipment column defaults to 'bodyweight' for any value the
+        // importer does not recognise, which is how "Close-Grip Push-Up off of
+        // a Dumbbell" became a no-equipment exercise.
+        groups.push(n.includes('kettlebell') ? ['kettlebells'] : ['dumbbells']);
+      } else if (
+        n.includes('exercise ball') || n.includes('stability ball')
+        || n.includes('swiss ball') || n.includes('medicine ball')
+        || n.includes('balance board') || n.includes('bosu')
+        || n.includes('battling rope') || n.includes('battle rope')
+      ) {
+        // Gear the catalog does not track. Rather than invent an item the
+        // intake never asks about, treat it the way unknown machines are
+        // treated: available only to someone who clearly has a full facility.
+        groups.push(['__unknown_machine__']);
+      } else if (
+        n.includes('bench') && !n.includes('no hyperextension bench')
+      ) {
+        // Any remaining bodyweight-labelled movement that names a bench really
+        // does need one — "Flat Bench Leg Pull-In", "Flat Bench Lying Leg
+        // Raise". The 'bench dip' case is handled above, and the "with no
+        // hyperextension bench" variant is explicitly floor-based.
+        groups.push(['flat_bench', 'adjustable_bench']);
       } else if (
         n.includes('back extension') || n.includes('ghd')
         || (n.includes('hyperextension') && !n.includes('no hyperextension'))

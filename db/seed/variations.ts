@@ -42,7 +42,7 @@ export const SUPPLEMENT_VARIATIONS: VariationSeed[] = [
 
   // Pec Deck / Chest Fly Machine — dataset has "Butterfly" which is the same machine;
   // keeping the common name
-  { id: "v_pec_deck",            movementId: MOVEMENT_IDS.HORIZONTAL_PUSH, name: "Pec Deck / Chest Fly Machine", isCustom: false, isBilateral: true, repRangeMin: 12, repRangeMax: 20, equipment: "machine" },
+  { id: "v_pec_deck",            movementId: MOVEMENT_IDS.CHEST_FLY, name: "Pec Deck / Chest Fly Machine", isCustom: false, isBilateral: true, repRangeMin: 12, repRangeMax: 20, equipment: "machine" },
 
   // Cable Glute Kickback — unilateral, maps to hip thrust movement
   { id: "v_cable_kickback",      movementId: MOVEMENT_IDS.HIP_THRUST,  name: "Cable Glute Kickback",        isCustom: false, isBilateral: false, repRangeMin: 12, repRangeMax: 20, equipment: "cable" },
@@ -58,6 +58,15 @@ export const SUPPLEMENT_VARIATIONS: VariationSeed[] = [
   // ── Bodyweight / home-gym gap fills ─────────────────────────────────────
   // free-exercise-db has zero bodyweight options for these template movements,
   // which left slots empty for bodyweight and limited home-gym users.
+  // Pike Push-Up — the standard bodyweight overhead-press progression, and
+  // absent from free-exercise-db entirely. Without it the ONLY bodyweight
+  // vertical push in the library was the handstand push-up, so once that was
+  // correctly marked beginner-unsafe a novice training at home with no
+  // equipment received no shoulder work at all.
+  { id: "v_pike_pushup",         movementId: MOVEMENT_IDS.VERTICAL_PUSH, name: "Pike Push-Up",              isCustom: false, isBilateral: true,  repRangeMin: 6,  repRangeMax: 15, equipment: "bodyweight" },
+  // Elevated variant so the pattern still progresses once flat pikes are easy.
+  { id: "v_elevated_pike_pushup", movementId: MOVEMENT_IDS.VERTICAL_PUSH, name: "Feet-Elevated Pike Push-Up", isCustom: false, isBilateral: true, repRangeMin: 5, repRangeMax: 12, equipment: "bodyweight" },
+
   { id: "v_bw_walking_lunge",    movementId: MOVEMENT_IDS.LUNGE,       name: "Bodyweight Walking Lunge",    isCustom: false, isBilateral: false, repRangeMin: 10, repRangeMax: 20, equipment: "bodyweight" },
   { id: "v_bw_split_squat",      movementId: MOVEMENT_IDS.LUNGE,       name: "Bodyweight Split Squat",      isCustom: false, isBilateral: false, repRangeMin: 10, repRangeMax: 20, equipment: "bodyweight" },
   { id: "v_single_leg_calf_raise", movementId: MOVEMENT_IDS.CALF_RAISE, name: "Single-Leg Calf Raise",      isCustom: false, isBilateral: false, repRangeMin: 12, repRangeMax: 25, equipment: "bodyweight" },

@@ -8,12 +8,21 @@ import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { getWeeklyVolume, getTopLiftTrends, WeekVolume, LiftTrend } from '../db/stats';
 import { buildHistoryCsv } from '../db/export';
+import { unitsOf, unitLabel, toDisplay } from '../units';
+import type { UserProfile } from '../db/profile';
+import type { UiPalette } from '../theme';
+import { usePalette, useThemedStyles } from '../useTheme';
 
 const MONTH_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
-interface Props { onBack: () => void }
+interface Props { onBack: () => void; profile?: UserProfile | null
+  onOpenExercise?: (variationId: string) => void;
+}
 
-export default function ProgressScreen({ onBack }: Props) {
+export default function ProgressScreen({ onBack, profile, onOpenExercise }: Props) {
+  const U = unitsOf(profile?.units);
+  const C = usePalette();
+  const s = useThemedStyles(makeStyles);
   const [loading, setLoading] = useState(true);
   const [weeks, setWeeks]     = useState<WeekVolume[]>([]);
   const [lifts, setLifts]     = useState<LiftTrend[]>([]);
@@ -88,7 +97,7 @@ export default function ProgressScreen({ onBack }: Props) {
           {/* ── Weekly volume ── */}
           <View style={s.card}>
             <Text style={s.cardTitle}>WEEKLY VOLUME</Text>
-            <Text style={s.cardSub}>Total lbs lifted per week — last 8 weeks</Text>
+            <Text style={s.cardSub}>Total {unitLabel(U)} lifted per week — last 8 weeks</Text>
             {weeks.map((w, i) => (
               <View key={i} style={s.volRow}>
                 <Text style={s.volLabel}>
@@ -98,7 +107,7 @@ export default function ProgressScreen({ onBack }: Props) {
                   <View style={[s.volFill, { width: `${Math.max(2, (w.volume / maxVol) * 100)}%` as any }, w.volume === 0 && { backgroundColor: 'transparent' }]} />
                 </View>
                 <Text style={s.volValue}>
-                  {w.volume > 0 ? `${(w.volume / 1000).toFixed(1)}k` : '—'}
+                  {w.volume > 0 ? `${(toDisplay(w.volume, U) / 1000).toFixed(1)}k` : '—'}
                 </Text>
               </View>
             ))}
@@ -115,23 +124,32 @@ export default function ProgressScreen({ onBack }: Props) {
               const up = (delta ?? 0) > 0;
               const flat = delta === 0;
               return (
-                <View key={l.variationId} style={s.liftRow}>
+                <TouchableOpacity
+                  key={l.variationId}
+                  style={s.liftRow}
+                  activeOpacity={onOpenExercise ? 0.6 : 1}
+                  onPress={() => onOpenExercise?.(l.variationId)}
+                >
                   <View style={{ flex: 1 }}>
                     <Text style={s.liftName} numberOfLines={1}>{l.name}</Text>
                     <Text style={s.liftMeta}>{l.sessionsLogged} sessions</Text>
                   </View>
-                  <Text style={s.liftE1rm}>{l.currentE1RM} lbs</Text>
+                  <Text style={s.liftE1rm}>{Math.round(toDisplay(l.currentE1RM, U))} {unitLabel(U)}</Text>
                   {delta != null && (
                     <View style={[s.deltaChip, up ? s.deltaUp : flat ? s.deltaFlat : s.deltaDown]}>
                       <Text style={[s.deltaText, up ? s.deltaTextUp : flat ? s.deltaTextFlat : s.deltaTextDown]}>
-                        {up ? '▲' : flat ? '–' : '▼'} {Math.abs(delta)}
+                        {up ? '▲' : flat ? '–' : '▼'} {Math.abs(Math.round(toDisplay(delta, U)))}
                       </Text>
                     </View>
                   )}
-                </View>
+                  {onOpenExercise && <Ionicons name="chevron-forward" size={14} color={C.DIM} style={{ marginLeft: 6 }} />}
+                </TouchableOpacity>
               );
             })}
-            <Text style={s.footnote}>e1RM = estimated one-rep max (Epley). Change vs ~4 weeks ago.</Text>
+            <Text style={s.footnote}>
+              e1RM = estimated one-rep max (Epley). Change vs ~4 weeks ago.
+              {onOpenExercise ? ' Tap a lift for its full history.' : ''}
+            </Text>
           </View>
 
           {/* ── Export ── */}
@@ -154,19 +172,8 @@ export default function ProgressScreen({ onBack }: Props) {
 
 const HIT = { top: 12, bottom: 12, left: 12, right: 12 };
 
-const C = {
-  BG:     '#0d0d0d',
-  SURF:   '#161616',
-  SURF2:  '#1d1d1d',
-  BORDER: '#242424',
-  TEXT:   '#ffffff',
-  DIM:    '#555555',
-  DIM2:   '#888888',
-  GREEN:  '#22c55e',
-  RED:    '#ef4444',
-} as const;
 
-const s = StyleSheet.create({
+const makeStyles = (C: UiPalette) => StyleSheet.create({
   root:   { flex: 1, backgroundColor: C.BG },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 40 },
   scroll: { flex: 1 },
@@ -175,28 +182,28 @@ const s = StyleSheet.create({
   header:      { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12 },
   headerBtn:   { minWidth: 60 },
   backText:    { color: C.GREEN, fontSize: 16 },
-  headerTitle: { flex: 1, textAlign: 'center', color: C.TEXT, fontSize: 13, fontWeight: '800', letterSpacing: 2 },
+  headerTitle: { flex: 1, textAlign: 'center', color: C.TEXT, fontSize: 13, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 2 },
 
   card:      { backgroundColor: C.SURF, borderRadius: 16, padding: 16, borderWidth: 1, borderColor: C.BORDER, marginBottom: 14 },
-  cardTitle: { color: C.TEXT, fontSize: 12, fontWeight: '800', letterSpacing: 1.5 },
+  cardTitle: { color: C.TEXT, fontSize: 12, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold', letterSpacing: 1.5 },
   cardSub:   { color: C.DIM2, fontSize: 12, marginTop: 3, marginBottom: 14 },
 
   volRow:   { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 },
-  volLabel: { color: C.DIM2, fontSize: 11, width: 46, fontWeight: '600' },
+  volLabel: { color: C.DIM2, fontSize: 11, width: 46, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
   volTrack: { flex: 1, height: 16, backgroundColor: C.SURF2, borderRadius: 5, overflow: 'hidden' },
   volFill:  { height: 16, backgroundColor: C.GREEN + 'cc', borderRadius: 5 },
-  volValue: { color: C.TEXT, fontSize: 11, width: 44, textAlign: 'right', fontWeight: '700' },
+  volValue: { color: C.TEXT, fontSize: 11, width: 44, textAlign: 'right', fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
 
   liftRow:  { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.BORDER },
-  liftName: { color: C.TEXT, fontSize: 14, fontWeight: '600' },
+  liftName: { color: C.TEXT, fontSize: 14, fontWeight: '600', fontFamily: 'Archivo_600SemiBold' },
   liftMeta: { color: C.DIM, fontSize: 11, marginTop: 2 },
-  liftE1rm: { color: C.TEXT, fontSize: 16, fontWeight: '800' },
+  liftE1rm: { color: C.TEXT, fontSize: 16, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
 
   deltaChip:     { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 10, borderWidth: 1, minWidth: 52, alignItems: 'center' },
   deltaUp:       { backgroundColor: C.GREEN + '18', borderColor: C.GREEN + '55' },
   deltaDown:     { backgroundColor: C.RED + '18', borderColor: C.RED + '55' },
   deltaFlat:     { backgroundColor: C.SURF2, borderColor: C.BORDER },
-  deltaText:     { fontSize: 11, fontWeight: '800' },
+  deltaText:     { fontSize: 11, fontWeight: '800', fontFamily: 'Archivo_800ExtraBold' },
   deltaTextUp:   { color: C.GREEN },
   deltaTextDown: { color: C.RED },
   deltaTextFlat: { color: C.DIM2 },
@@ -204,9 +211,9 @@ const s = StyleSheet.create({
   footnote: { color: C.DIM, fontSize: 10, marginTop: 12 },
 
   exportBtn:     { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: C.SURF, borderRadius: 12, borderWidth: 1, borderColor: C.GREEN + '55', paddingVertical: 14 },
-  exportBtnText: { color: C.GREEN, fontSize: 15, fontWeight: '700' },
+  exportBtnText: { color: C.GREEN, fontSize: 15, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold' },
   exportHint:    { color: C.DIM, fontSize: 11, textAlign: 'center', marginTop: 8, lineHeight: 16 },
 
-  emptyTitle: { color: C.TEXT, fontSize: 16, fontWeight: '700', marginBottom: 8, textAlign: 'center' },
+  emptyTitle: { color: C.TEXT, fontSize: 16, fontWeight: '700', fontFamily: 'Archivo_800ExtraBold', marginBottom: 8, textAlign: 'center' },
   emptyBody:  { color: C.DIM2, fontSize: 13, textAlign: 'center', lineHeight: 20 },
 });

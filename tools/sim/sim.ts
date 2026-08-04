@@ -53,7 +53,7 @@ function randomProfile() {
   const injuries = chance(0.25) ? ['shoulder', 'elbow', 'wrist', 'lower_back', 'hip', 'knee'].filter(() => chance(0.3)).join(',') : '';
   return {
     daysPerWeek: pick([2, 3, 3, 4, 4, 5, 6]),
-    splitType: pick(['coach_decides', 'coach_decides', 'upper_lower', 'push_pull_legs', 'full_body', 'bro_split']),
+    splitType: pick(['coach_decides', 'coach_decides', 'upper_lower', 'push_pull_legs', 'full_body']),
     goal: pick(['hypertrophy', 'hypertrophy', 'strength', 'fat_loss', 'general']),
     experience: pick(['beginner', 'intermediate', 'intermediate', 'advanced']),
     equipment, trainingDays: '1,3,5',
@@ -118,7 +118,9 @@ async function simulateUser(seed: number, weeks: number) {
       if (!plan) { fail('INV_NULL_PLAN', ctx()); return; }
       if (plan.exercises.length === 0) { bump('empty_plans'); return; }
 
-      const maxEx = maxExercisesForMinutes(profile.sessionMinutes);
+      // Must pass the SAME arguments the generator uses. This call was left on
+      // the old single-argument signature and reported 58 phantom failures.
+      const maxEx = maxExercisesForMinutes(profile.sessionMinutes, profile.goal, profile.age, profile.experience);
       if (plan.exercises.length > maxEx) fail('INV_SESSION_CAP', `${plan.exercises.length}>${maxEx} ${ctx()}`);
       const ids = plan.exercises.map(e => e.variationId);
       if (new Set(ids).size !== ids.length) fail('INV_DUP_EXERCISE', `${plan.exercises.map(e => e.name)} ${ctx()}`);

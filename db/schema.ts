@@ -42,12 +42,20 @@ export type MovementPattern =
   | "isolation"        // curl, lateral raise, leg extension
   | "core";            // plank, crunch
 
+/**
+ * Splits the coach can actually build. "ppl_ul_hybrid" and "bro_split" used to
+ * sit in this union with no templates behind them and no intake option to pick
+ * them, so they were unreachable by users but reachable by the simulation
+ * harness — which meant audits spent effort measuring a configuration that
+ * silently fell back to full body, and reported its findings twice.
+ *
+ * resolveSplit() still resolves any unrecognised value to full body, so a
+ * profile stored by an older build cannot break.
+ */
 export type SplitType =
   | "full_body"
   | "upper_lower"
-  | "push_pull_legs"
-  | "ppl_ul_hybrid"
-  | "bro_split";
+  | "push_pull_legs";
 
 export type Goal = "hypertrophy" | "strength" | "fat_loss" | "general";
 
@@ -199,6 +207,17 @@ export const userProfile = sqliteTable("user_profile", {
   age:             int("age"),                       // optional — 55+ gets longer rests
   sex:             text("sex"),                      // optional: male | female | '' (prefer not to say)
   bodyweight:      real("bodyweight"),               // optional, lbs
+  units:           text("units"),                     // "lb" | "kg" (display only; storage is always lbs)
+  lastDeloadAt:    int("last_deload_at",    { mode: "timestamp" }),  // when the last deload week ran
+  deloadWeekStart: int("deload_week_start", { mode: "timestamp" }),  // non-null = currently in a deload week
+  // --- Cardio (opt-in; see db/cardio.ts) ---
+  cardioEnabled:   int("cardio_enabled"),             // 1 = on, 0/null = off
+  cardioPlacement: text("cardio_placement"),          // finisher | separate | both
+  cardioMinutes:   int("cardio_minutes"),             // user's own duration (null = goal default)
+  cardioLiked:     text("cardio_liked"),              // comma-separated modality ids
+  cardioDisliked:  text("cardio_disliked"),
+  // Hour of day (0-23) for training-day reminders. Null = 17:00 default.
+  reminderHour:    int("reminder_hour"),
   createdAt:       int("created_at",  { mode: "timestamp" }),
   updatedAt:       int("updated_at",  { mode: "timestamp" }),
 });
@@ -231,3 +250,21 @@ export const sets = sqliteTable("sets", {
 }, (t) => ({
   eisIdx: index("set_eis_idx").on(t.exerciseInSessionId),
 }));
+
+// ---------------------------------------------------------------------------
+// Cardio log — what the coach prescribed and what actually happened.
+// Deliberately thin: no progression engine reads this, it exists so the user
+// can see their history and so weekly activity totals are real.
+// ---------------------------------------------------------------------------
+
+export const cardioLogs = sqliteTable("cardio_logs", {
+  id:                text("id").primaryKey(),
+  sessionId:         text("session_id").notNull().references(() => sessions.id, { onDelete: "cascade" }),
+  modalityId:        text("modality_id").notNull(),
+  label:             text("label").notNull(),
+  prescribedMinutes: int("prescribed_minutes").notNull(),
+  actualMinutes:     int("actual_minutes"),   // null = prescribed but not logged
+  note:              text("note"),
+  source:            text("source"),   // "coach" (accepted the pick) | "user" (swapped to it)
+  createdAt:         int("created_at", { mode: "timestamp" }),
+});
