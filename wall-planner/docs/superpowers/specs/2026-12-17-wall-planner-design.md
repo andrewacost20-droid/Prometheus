@@ -164,8 +164,9 @@ drag with two fingers to pan.
   to adjust the crop.
 - **Art you already own:** photograph it, drag 4 corners onto its edges to
   straighten it (the same tool as the wall photo), and type its real size.
-- **A suggested print:** a stand-in until you have its picture (see Ask
-  Claude).
+- **A print from a store**, suggested by Claude or found by the owner:
+  shows the real picture once it's pasted in (see "Store prints: copy and
+  paste" below).
 - **Shape:** rectangle (default), rounded rectangle, or circle/oval. This
   covers mirrors, skateboard decks and round frames.
 
@@ -256,10 +257,28 @@ position", "move", "resize", "remove" or "align these". Sizes come from
 standard frame sizes, followed by a one-line reason. The page applies them,
 and each request is one undo step.
 
-**Suggested prints appear as stand-ins** *(my call, forced by the
-platform)*: a block in the art's main colors with its title and a "buy" link.
-The page can't load pictures from store websites. To see the real picture,
-open the link, save the image, and drop it onto the stand-in.
+**Store prints: copy and paste** *(owner's choice)*. The owner wants to
+see the real print on the wall, not a placeholder. The page can't load
+pictures from store websites (the platform blocks it), so the picture comes
+in through the owner:
+
+1. A suggested print lands on the wall at its real size as a placeholder in
+   its main colors, with its title and "Open store" and "Paste picture"
+   buttons.
+2. The owner taps "Open store", presses and holds the product picture, and
+   taps Copy.
+3. Back in the planner, they tap "Paste picture" and the real image replaces
+   the placeholder, cropped to the print's size.
+
+The same works for any print the owner finds on their own: "Add print",
+paste the picture, type the size, and optionally paste the store link.
+Pasting onto the wall with nothing selected adds a new print.
+
+Fallback, always offered beside Paste: save the picture to Photos, then
+"Choose from Photos". Pasting images into a page inside the Claude iPhone
+app is unproven, so the builder checks it early on a real iPhone. If it
+doesn't work there, the fallback becomes the main path on the phone and
+paste stays for laptops.
 
 **Privacy:** web-search requests carry only style, color and size words,
 never photo contents or anything personal.
@@ -399,6 +418,8 @@ The owner didn't object to the web page when it was proposed.
 - Universal: any wall in any room, not only the stairs.
 - Design ideas from Claude.
 - Option B now. 3D is wanted later.
+- Store prints show as the real picture, brought in by copy and paste
+  (rather than a built-in gallery of free museum art).
 
 ## Calls made by Claude (open to correction)
 
@@ -406,8 +427,6 @@ The owner didn't object to the web page when it was proposed.
 - One shared plan for anyone the page is shared with; no live co-editing.
 - Stair walls support flights and landings. The ceiling is optional, and
   painter's tape is offered for lining up the photo.
-- Suggested prints show as colored stand-ins with a link, because the page
-  can't load store images; the owner can drop in the real image.
 - Portrait/landscape only, no free rotation.
 - Hanger defaults: one hanger under 24" wide, two at 24" and over, 1" drop.
 - Inches; the editor shows tenths, the nail map shows ⅛" fractions.
@@ -427,8 +446,8 @@ The owner didn't object to the web page when it was proposed.
   (following the platform's design guidance).
 - The Ask Claude prompts and response format, and the image limits per
   request.
-- The order of building. A sensible order: flat wall setup and the editor
-  first; then snapping and groups; then the photo and "see it in my room";
+- The order of building. A sensible order: an early check that pasting an
+  image works in the Claude iPhone app; flat wall setup and the editor; then snapping and groups; then the photo and "see it in my room";
   then stair walls; then the shopping list and nail map; then Ask Claude.
 
 ## Later
