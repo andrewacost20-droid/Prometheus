@@ -217,7 +217,92 @@ async function main() {
   await page.click('[aria-label="All walls"]');
   await page.screenshot({ path: path.join(OUT, '7-walls.png') });
   check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
+  await claudePanels(browser);
   await browser.close();
+}
+
+// Ask Claude and Shop, with stand-ins for Claude and the store connector (the real ones exist only on claude.ai).
+async function claudePanels(browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    const calls = (window.__calls = []);
+    const sample = async () => ({ text: '' });
+    sample.limits = async () => ({ images: { maxCount: 4 }, webSearch: true });
+    sample.json = async (prompt, opts) => {
+      calls.push({ prompt, webSearch: !!opts?.webSearch });
+      if (prompt.includes('Suggest 3 different layouts')) return { options: [1, 2, 3].map((i) => ({ name: `Idea ${i}`, why: 'Balanced.', ops: [{ op: 'add', kind: 'frame', w: 18, h: 22, cx: 40 * i, cy: 57, frame: { size: [16, 20], color: 'black', mat: null } }] })) };
+      if (prompt.includes('Find wall art prints')) return { results: [{ title: 'Blue abstract', shop: 'Etsy', w: 24, h: 36, price: '$40', url: 'https://example.com/p' }, { title: 'Bad link', shop: 'X', w: 500, h: 2, url: 'javascript:alert(1)' }] };
+      return { reason: 'Added an ocean print.', ops: [{ op: 'add', kind: 'print', w: 24, h: 36, cx: 72, cy: 57, label: 'Ocean' }, { op: 'resize', id: 'nope', w: 0, h: 500 }] };
+    };
+    const mcp = {
+      callTool: async (server, tool, input) => {
+        calls.push({ server, tool, input });
+        if (tool === 'search_catalog') return { payload: { products: [
+          { id: 'p1', title: 'Abstract canvas wall art 24x36', product_url: 'https://supraise.com/p/p1', offers: [{ seller: 'amazon.com', price: { amount: '49.99', currency: 'USD' } }] },
+          { id: 'p2', title: 'Botanical print set <b>3</b>', product_url: 'https://supraise.com/p/p2', offers: [{ seller: 'target.com', price: { amount: '30', currency: 'USD' } }] }] } };
+        if (tool === 'get_product') return { payload: { specs: { Size: '16 x 20 inches' } } };
+        throw Object.assign(new Error('x'), { code: 'tool_error' });
+      },
+    };
+    window.claude = { use: async (n) => (n === 'sample' ? sample : n === 'mcp' ? mcp : null) };
+  });
+  await page.goto(URL0);
+  await page.click('text=A flat wall');
+  await page.fill('.sheet input[placeholder^="e.g. 12"]', '144');
+  await page.fill('.sheet input[placeholder^="e.g. 8"]', '96');
+  await page.click('text=Create wall');
+  await page.waitForSelector('#bar >> text=Ask Claude');
+  const id = (await page.evaluate(() => location.hash)).slice(3);
+  const wall = async () => { await sleep(800); return (await state(page)).walls.find((w) => w.id === id); };
+
+  await page.click('#bar >> text=Ask Claude');
+  await page.fill('.sheet textarea', 'a 24x36 ocean print over the couch');
+  await page.click('.sheet >> text=Do it');
+  let w = await wall();
+  check(w.pieces.length === 1 && w.pieces[0].label === 'Ocean' && w.pieces[0].w === 24, 'Ask Claude adds the print it describes');
+  check(/1 change, 1 skipped/.test(await page.textContent('#toast')), `bad change skipped and counted: ${await page.textContent('#toast')}`);
+  const prompt = (await page.evaluate(() => window.__calls[0].prompt));
+  check(prompt.includes('"width":144') && !prompt.includes('@'), 'Claude gets the wall context');
+
+  await page.keyboard.press('Escape');
+  await page.click('#bar >> text=Ask Claude');
+  await page.click('.sheet >> text=Ideas for this wall');
+  await page.waitForSelector('.idea');
+  check((await page.locator('.idea').count()) === 3, '3 ideas with previews');
+  await page.click('.idea >> nth=1');
+  w = await wall();
+  check(w.pieces.length === 2 && w.pieces.some((p) => p.frame && p.frame.size[1] === 20 && p.w === 18), 'tapping an idea applies it (frame size kept in step)');
+
+  await page.keyboard.press('Escape');
+  await page.click('#bar >> text=Ask Claude');
+  await page.fill('.sheet input[aria-label="What kind of print?"]', 'abstract blue 24x36');
+  await page.click('.sheet button:text-is("Search")');
+  await page.waitForSelector('.result');
+  check((await page.locator('.result a[href^="javascript"]').count()) === 0, 'non-https links from the web are not linked');
+  const ws = await page.evaluate(() => window.__calls.at(-1));
+  check(ws.webSearch && !/ocean|couch/i.test(ws.prompt), 'web search prompt carries only the style words');
+  await page.click('.result >> nth=0 >> text=Put on wall');
+  w = await wall();
+  check(w.pieces.some((p) => p.label === 'Blue abstract' && p.sizeFromListing && p.link === 'https://example.com/p'), 'a found print goes on the wall at its listed size');
+
+  await page.keyboard.press('Escape');
+  await page.click('#bar >> text=Shop');
+  await page.click('.sheet button:text-is("Search")');
+  await page.waitForSelector('.result');
+  check(await page.isVisible('text=Botanical print set <b>3</b>'), 'store titles shown as text, not markup');
+  const sc = await page.evaluate(() => window.__calls.find((c) => c.tool === 'search_catalog'));
+  check(sc.server === 'Shopping by Supraise' && sc.input.limit === 12, 'store search calls Shopping by Supraise');
+  await page.click('.result >> nth=1 >> text=Check size');
+  await page.waitForSelector('.result >> nth=1 >> text=16" × 20" (from the listing)');
+  await page.click('.result >> nth=1 >> text=Put on wall');
+  w = await wall();
+  const bot = w.pieces.find((p) => p.label.startsWith('Botanical'));
+  check(bot && bot.w === 16 && bot.h === 20 && bot.store === 'Target' && bot.price === '$30.00', 'size from the product details; store and price kept');
+  await page.screenshot({ path: path.join(OUT, '8-claude.png') });
+  check(errors.length === 0, `no page errors in Claude panels${errors.length ? ': ' + errors.join(' | ') : ''}`);
+  await page.close();
 }
 
 main().catch((e) => { console.error(e); failures++; }).finally(() => { server.kill(); console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed'); process.exit(failures ? 1 : 0); });
