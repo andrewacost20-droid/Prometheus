@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { homography, applyH, invertH, cssMatrix3d } from '../js/geometry.js';
+import { homography, applyH, invertH, cssMatrix3d, mulH } from '../js/geometry.js';
 
 const near = (a, b, eps, msg) => assert.ok(Math.abs(a - b) < eps, `${msg}: ${a} vs ${b}`);
 const sq = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
@@ -32,4 +32,12 @@ test('the inverse undoes the mapping', () => {
 
 test('cssMatrix3d of the identity', () => {
   assert.equal(cssMatrix3d([1, 0, 0, 0, 1, 0, 0, 0, 1]), 'matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)');
+});
+
+test('mulH composes mappings: (A·B)(p) = A(B(p))', () => {
+  const A = homography(sq, [{ x: 10, y: 20 }, { x: 300, y: 40 }, { x: 280, y: 260 }, { x: 30, y: 200 }]);
+  const B = [2, 0, 5, 0, -3, 7, 0, 0, 1];
+  const p = { x: 0.2, y: 0.4 };
+  const want = applyH(A, applyH(B, p)), got = applyH(mulH(A, B), p);
+  near(got.x, want.x, 1e-9, 'x'); near(got.y, want.y, 1e-9, 'y');
 });

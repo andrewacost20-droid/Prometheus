@@ -52,3 +52,10 @@ export function cssMatrix3d(H) {
   const [a, b, c, d, e, f, g, h, i] = H;
   return `matrix3d(${[a, d, 0, g, b, e, 0, h, 0, 0, 1, 0, c, f, 0, i].join(',')})`;
 }
+
+// 3×3 product A·B (row-major): apply B first, then A.
+export function mulH(A, B) {
+  const out = [];
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) out.push(A[r * 3] * B[c] + A[r * 3 + 1] * B[3 + c] + A[r * 3 + 2] * B[6 + c]);
+  return out;
+}
