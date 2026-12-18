@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyOps, wallContext } from '../js/ops.js';
+import { applyOps, wallContext, httpsLink } from '../js/ops.js';
 import { newWall, newPiece } from '../js/model.js';
 
 const wall = () => {
@@ -65,4 +65,15 @@ test('context is compact JSON with pieces and size', () => {
   assert.equal(c.pieces.length, 2);
   assert.deepEqual(c.photos[0], { id: 'p1', orientation: 'landscape', name: 'beach.jpg' });
   assert.doesNotThrow(() => JSON.stringify(c));
+});
+
+test('httpsLink keeps only https web addresses', () => {
+  assert.equal(httpsLink('https://shop.example.com/p/1'), 'https://shop.example.com/p/1');
+  assert.equal(httpsLink('  https://a.example/x  '), 'https://a.example/x');
+  assert.equal(httpsLink('javascript:alert(1)'), '');
+  assert.equal(httpsLink('JAVASCRIPT:alert(1)'), '');
+  assert.equal(httpsLink('http://a.example'), '');
+  assert.equal(httpsLink('https://'), '');
+  assert.equal(httpsLink(42), '');
+  assert.equal(httpsLink(null), '');
 });

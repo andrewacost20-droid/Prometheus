@@ -7,6 +7,7 @@ import { parseInches, fmtIn } from './units.js';
 import { printPpi, ppiRating } from './print.js';
 import { photoUrl } from './images.js';
 import { esc } from './draw.js';
+import { httpsLink } from './ops.js';
 import { curWall, edit } from './act.js';
 import { openLibrary, openPaste } from './library.js';
 
@@ -114,14 +115,12 @@ export function openDetails(id) {
     const linkErr = h('p', { class: 'err' });
     link.addEventListener('change', () => {
       const v = link.value.trim();
-      let ok = !v;
-      try { ok = ok || new URL(v).protocol === 'https:'; } catch { ok = false; }
-      if (!ok) { linkErr.textContent = 'Use a full web address that starts with https://'; return; }
+      if (v && !httpsLink(v)) { linkErr.textContent = 'Use a full web address that starts with https://'; return; }
       linkErr.textContent = '';
       set((q) => { q.link = v; });
     });
     body.append(h('h3', {}, 'Name and where to buy'), field('Name', label), h('div', { class: 'row' }, field('Store', shop), field('Price', price)), field('Link', link), linkErr);
-    if (p.link) body.append(h('a', { class: 'b ghost sm', href: p.link, target: '_blank', rel: 'noopener noreferrer' }, 'Open the store page'));
+    if (httpsLink(p.link)) body.append(h('a', { class: 'b ghost sm', href: httpsLink(p.link), target: '_blank', rel: 'noopener noreferrer' }, 'Open the store page'));
     if (p.sizeFromListing) body.append(h('p', { class: 'hint' }, 'The size came from the store listing. Check it before you buy: sometimes it’s the picture, sometimes the outside of the frame.'));
 
     // Hanging.

@@ -6,6 +6,13 @@ const num = (v) => typeof v === 'number' && Number.isFinite(v);
 const okSize = (v) => num(v) && v >= 2 && v <= 120;
 const KINDS = ['frame', 'print', 'art', 'object'];
 
+// A link that is safe to put in an <a href>: a full https:// web address, else ''.
+export function httpsLink(v) {
+  if (typeof v !== 'string') return '';
+  const t = v.trim();
+  try { const u = new URL(t); return u.protocol === 'https:' && u.hostname ? t : ''; } catch { return ''; }
+}
+
 export function wallContext(wall, photos = []) {
   const { width, height } = wallSize(wall);
   const c = {
@@ -49,7 +56,7 @@ export function applyOps(wall, ops, photosById = {}) {
           cx: o.cx, cy: o.cy, w: o.w, h: o.h, frame,
           landscape: !!(frame && o.w > o.h && frame.size[0] < frame.size[1]),
           label: typeof o.label === 'string' ? o.label.slice(0, 80) : '',
-          link: typeof o.link === 'string' && o.link.startsWith('https://') ? o.link : '',
+          link: httpsLink(o.link),
           store: typeof o.store === 'string' ? o.store.slice(0, 60) : '',
           price: typeof o.price === 'string' ? o.price.slice(0, 20) : '',
           image: o.photoId != null ? { photoId: o.photoId, ox: 0, oy: 0, zoom: 1 } : null,

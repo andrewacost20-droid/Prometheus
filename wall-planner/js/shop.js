@@ -4,6 +4,7 @@ import { h, openSheet, toast, field } from './ui.js';
 import { parseListingSize } from './listing.js';
 import { parseInches, fmtIn } from './units.js';
 import { addPiece, curWall, selPieces } from './act.js';
+import { httpsLink } from './ops.js';
 
 const SERVER = 'Shopping by Supraise';
 let mcpP = null;
@@ -11,7 +12,7 @@ const mcp = () => (mcpP ||= (window.claude?.use ? window.claude.use('mcp').catch
 let lastQuery = '';
 let lastResults = [];
 
-const https = (u) => (typeof u === 'string' && /^https:\/\//i.test(u) ? u : '');
+const https = httpsLink;
 function priceText(p) {
   const pr = p?.offers?.[0]?.price;
   if (pr == null) return '';

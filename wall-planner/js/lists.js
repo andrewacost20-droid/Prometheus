@@ -7,6 +7,7 @@ import { nailMap } from './nails.js';
 import { drawWall } from './draw.js';
 import { photoUrl } from './images.js';
 import { curWall, photosById } from './act.js';
+import { httpsLink } from './ops.js';
 
 function copyButton(getText, pre) {
   return h('button', { type: 'button', class: 'b', onclick: async () => {
@@ -34,10 +35,10 @@ export function openShopping(wallId) {
         h('button', { type: 'button', class: scope ? '' : 'on', onclick: () => { scope = null; draw(); } }, 'All walls')));
       if (!list.frames.length && !list.art.length) { b.append(h('p', { class: 'hint' }, 'Nothing on the wall yet. Add frames or prints and they’ll be listed here.')); return; }
       b.append(pre, h('div', { class: 'row' }, copyButton(() => text, pre)));
-      const links = list.art.filter((a) => a.link);
+      const links = list.art.filter((a) => httpsLink(a.link));
       if (links.length) {
         b.append(h('h3', {}, 'Store pages'));
-        for (const a of links) b.append(h('a', { class: 'b ghost sm', href: a.link, target: '_blank', rel: 'noopener noreferrer' }, `${a.label}${a.store ? ` at ${a.store}` : ''}`));
+        for (const a of links) b.append(h('a', { class: 'b ghost sm', href: httpsLink(a.link), target: '_blank', rel: 'noopener noreferrer' }, `${a.label}${a.store ? ` at ${a.store}` : ''}`));
         b.append(h('p', { class: 'hint' }, 'You buy on the store’s own page. Nothing is bought from here.'));
       }
       if (list.prints.length) b.append(h('p', { class: 'hint' }, 'Order prints at the size listed: it’s the opening of the mat, or of the frame when there’s no mat.'));

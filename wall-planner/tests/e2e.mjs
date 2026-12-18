@@ -301,6 +301,25 @@ async function claudePanels(browser) {
   const bot = w.pieces.find((p) => p.label.startsWith('Botanical'));
   check(bot && bot.w === 16 && bot.h === 20 && bot.store === 'Target' && bot.price === '$30.00', 'size from the product details; store and price kept');
   await page.screenshot({ path: path.join(OUT, '8-claude.png') });
+
+  // A link saved by someone else that isn't https is never made clickable.
+  await page.evaluate((wid) => {
+    const d = JSON.parse(localStorage.getItem('wallplanner.v1'));
+    for (const p of d.walls.find((x) => x.id === wid).pieces) { p.kind = 'print'; p.link = 'javascript:alert(1)'; }
+    localStorage.setItem('wallplanner.v1', JSON.stringify(d));
+  }, id);
+  await page.reload();
+  await page.waitForSelector('svg.cv g.pc');
+  await page.click('[aria-label="More"]');
+  await page.click('text=Shopping list for this wall');
+  check((await page.locator('.sheet a[href^="javascript"]').count()) === 0, 'shopping list never links a non-https address');
+  await page.click('.sheet [aria-label="Close"]');
+  const first = (await state(page)).walls.find((x) => x.id === id).pieces[0].id;
+  const fb = await page.locator(`g.pc[data-id="${first}"]`).boundingBox();
+  await page.mouse.click(fb.x + fb.width / 2, fb.y + fb.height / 2);
+  await page.click('#bar >> text=Details');
+  check((await page.locator('.sheet a[href^="javascript"]').count()) === 0, 'details never link a non-https address');
+  await page.click('.sheet [aria-label="Close"]');
   check(errors.length === 0, `no page errors in Claude panels${errors.length ? ': ' + errors.join(' | ') : ''}`);
   await page.close();
 }

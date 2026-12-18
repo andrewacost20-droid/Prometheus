@@ -2,7 +2,7 @@
 import { S, hooks } from './ctx.js';
 import { h, openSheet, toast, field } from './ui.js';
 import { store } from './store.js';
-import { wallContext, applyOps } from './ops.js';
+import { wallContext, applyOps, httpsLink } from './ops.js';
 import { drawWall } from './draw.js';
 import { photoUrl, photoBlob, decode } from './images.js';
 import { outerSize } from './model.js';
@@ -149,7 +149,7 @@ export function openClaude() {
       status.textContent = 'Sizes come from the shops’ pages, so check them before buying.';
       for (const x of list) {
         const okSize = Number.isFinite(x.w) && Number.isFinite(x.h) && x.w >= 2 && x.h >= 2 && x.w <= 120 && x.h <= 120;
-        const url = typeof x.url === 'string' && /^https:\/\//i.test(x.url) ? x.url : '';
+        const url = httpsLink(x.url);
         out.append(h('div', { class: 'result' },
           h('b', {}, String(x.title || 'Print').slice(0, 120)),
           h('span', { class: 'meta' }, [String(x.shop || '').slice(0, 40), okSize ? `${fmtIn(x.w)} × ${fmtIn(x.h)}` : 'size not given', String(x.price || '').slice(0, 20)].filter(Boolean).join(' · ')),
