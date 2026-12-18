@@ -121,6 +121,31 @@ async function main() {
   check((await page.locator('svg.cv g.pc').count()) === 3, 'after reload the 3 frames are still there');
   check(await page.isVisible('text=Saving on this device only'), 'banner still shows after reload');
 
+  // On a phone: "Select several", tap three frames, then drag one: the whole group moves.
+  await page.click('#bar >> text=Select several');
+  w = await wallById(page, wallId);
+  for (const p of w.pieces) {
+    const b = await page.locator(`g.pc[data-id="${p.id}"]`).boundingBox();
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  }
+  check(await page.isVisible('text=3 selected'), 'Select several: 3 selected by tapping');
+  const mid = w.pieces.find((p) => p.cx === 72);
+  const mb = await page.locator(`g.pc[data-id="${mid.id}"]`).boundingBox();
+  const k = mb.width / mid.w;
+  await page.mouse.move(mb.x + mb.width / 2, mb.y + mb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(mb.x + mb.width / 2 + 10 * k, mb.y + mb.height / 2 + 6 * k, { steps: 6 });
+  await page.mouse.up();
+  await sleep(900);
+  const moved = (await wallById(page, wallId)).pieces.map((p) => +(p.cx - w.pieces.find((q) => q.id === p.id).cx).toFixed(3));
+  check(moved.every((d) => d === moved[0]) && moved[0] > 5, `Select several: dragging one moves all three together (${moved.join(', ')})`);
+  check(await page.isVisible('text=3 selected'), 'Select several: still 3 selected after the drag');
+  const ob = await page.locator(`g.pc[data-id="${mid.id}"]`).boundingBox();
+  await page.mouse.click(ob.x + ob.width / 2, ob.y + ob.height / 2);
+  check(await page.isVisible('text=2 selected'), 'Select several: tapping a selected piece drops it');
+  await page.click('#bar >> text=Select several');
+  await page.keyboard.press('Escape');
+
   // Paste a picture: becomes a print with the image.
   await page.click('svg.cv', { position: { x: 20, y: 20 } });
   const pngB64 = png(60, 40, (x) => [20 + x * 3, 90, 160]).toString('base64');

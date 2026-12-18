@@ -158,13 +158,13 @@ function onDown(e) {
   const id = e.target.closest?.('.pc,.fu')?.dataset.id;
   if (id) {
     const toggle = S.multi || e.shiftKey || e.metaKey || e.ctrlKey;
-    let narrow = null;
-    if (toggle) {
-      if (S.sel.has(id)) { S.sel.delete(id); g = null; hooks.render(); return; }
-      S.sel.add(id);
-    } else if (!S.sel.has(id)) S.sel = new Set([id]);
-    else narrow = id;
-    g = { ...base, type: 'move', narrow, orig: snapshot(w) };
+    let narrow = null, drop = null;
+    // On a piece that's already selected, wait: a drag moves the whole group, a tap without moving
+    // drops it from the selection (select-several) or selects just it.
+    if (S.sel.has(id)) { if (toggle) drop = id; else narrow = id; }
+    else if (toggle) S.sel.add(id);
+    else S.sel = new Set([id]);
+    g = { ...base, type: 'move', narrow, drop, orig: snapshot(w) };
     S.dragging = true;
     hooks.render();
     return;
@@ -278,6 +278,7 @@ function onUp(e) {
     pushUndo(JSON.parse(gg.before));
     saveWall(w);
   } else if (gg.narrow) S.sel = new Set([gg.narrow]);
+  else if (gg.drop) S.sel.delete(gg.drop);
   hooks.render();
   applyDeferred();
 }
