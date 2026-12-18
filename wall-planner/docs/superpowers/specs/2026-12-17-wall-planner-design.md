@@ -1,7 +1,7 @@
 # Wall Planner: design
 
 Date: 2026-12-17
-Status: waiting for owner approval
+Status: approved by owner 2026-12-18
 
 ## Why
 
@@ -257,6 +257,29 @@ position", "move", "resize", "remove" or "align these". Sizes come from
 standard frame sizes, followed by a one-line reason. The page applies them,
 and each request is one undo step.
 
+**Store search** *(owner's choice)*. A "Shop" panel searches stores
+through the owner's Supraise shopping connector (Amazon, Walmart, Target,
+Wayfair, Home Depot and others). It uses the page's connector capability
+with the tools `search_catalog` and `get_product`, and asks permission the
+first time.
+
+- You type what you want ("abstract print 24x36 under $100"). Results show
+  title, store, price and size. The size is read from the listing's specs
+  (e.g. `size: 24" x 36"`) or its title.
+- "Put on wall" places it at that size as a placeholder with its link. The
+  size is marked "from the listing, check before buying" and stays
+  editable, because listings usually give the art size, not always the
+  outside of the frame.
+- "Open" goes to the product page, which is Supraise's page: checkout
+  happens there, and prices include Supraise's service fee. Never buy from
+  inside the planner.
+- If the connector isn't available or fails, the panel says so and web
+  search (below) still works.
+
+**Web search** (owner's choice, alongside store search): Ask Claude's
+"Find prints" searches the whole web (Etsy, Minted, smaller shops). Results
+come back the same way: name, shop, size as stated, price if known, link.
+
 **Store prints: copy and paste** *(owner's choice)*. The owner wants to
 see the real print on the wall, not a placeholder. The page can't load
 pictures from store websites (the platform blocks it), so the picture comes
@@ -420,6 +443,8 @@ The owner didn't object to the web page when it was proposed.
 - Option B now. 3D is wanted later.
 - Store prints show as the real picture, brought in by copy and paste
   (rather than a built-in gallery of free museum art).
+- Both store search (through the Supraise shopping connector) and web
+  search through Ask Claude, with sizes filled in from listings.
 
 ## Calls made by Claude (open to correction)
 
